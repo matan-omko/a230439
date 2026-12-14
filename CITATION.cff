@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software, data or article, please cite it as below."
+title: "Index-one pairs of compositions (A230439)"
+authors:
+  - family-names: Sokolovsky
+    given-names: Matan
+license:
+  - MIT
+  - CC-BY-4.0
+repository-code: "https://github.com/matan-omko/a230439"
+url: "https://matan-omko.github.io/a230439/"
+keywords:
+  - compositions
+  - meanders
+  - seaweed Lie algebras
+  - Frobenius Lie algebras
+  - OEIS A230439
+  - asymptotics
+  - Lean
+references:
+  - type: generic
+    title: "The On-Line Encyclopedia of Integer Sequences, A230439"
+    url: "https://oeis.org/A230439"
