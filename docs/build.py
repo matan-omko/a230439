@@ -209,7 +209,7 @@ The values for \\(n\\le100\\) match the <a href="https://oeis.org/A230439/b23043
 and those for \\(n\\le120\\) match an earlier independent computation. The values for \\(121\\le n\\le144\\) were
 computed by the solver in {link("code/README.md", "code/")}: residues modulo several 21- and 24-bit primes, combined by
 CRT through 140 and by the renewal-interval lift in {link("code/renewal.md", "code/renewal.md")} for 141 to 144, and
-cross-checked modulo an independent prime.
+cross-checked against a separate run modulo 16777121, a prime not used in the reconstruction ({link("code/crt/144.16777121", "code/crt/144.16777121")}).
 The values for \\(n\\le9\\) were checked by brute-force enumeration of all pairs.
 The build also compares the first {nsmall} values with the independent small-case test
 {link("lean/numerics/sanity.txt", "sanity.txt")}. Larger values are numerical evidence and are not used by the proof.</p>

@@ -58,7 +58,7 @@ $$
 F(144) = 726353514721986549082965012102784006.
 $$
 
-The values for $n \le 100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt), and those for $n \le 120$ match an earlier independent computation. The values for $121 \le n \le 144$ were computed by the solver in [`code/`](code/): residues modulo several 21- and 24-bit primes, combined by CRT through 140 and by the renewal-interval lift in [`code/renewal.md`](code/renewal.md) for 141 to 144, and cross-checked modulo an independent prime. The values for $n \le 9$ were checked by brute-force enumeration of all pairs. All of these values are numerical results and are not inputs to the proof.
+The values for $n \le 100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt), and those for $n \le 120$ match an earlier independent computation. The values for $121 \le n \le 144$ were computed by the solver in [`code/`](code/): residues modulo several 21- and 24-bit primes, combined by CRT through 140 and by the renewal-interval lift in [`code/renewal.md`](code/renewal.md) for 141 to 144, and cross-checked against a separate run modulo 16777121, a prime not used in the reconstruction ([`code/crt/144.16777121`](code/crt/144.16777121)). The values for $n \le 9$ were checked by brute-force enumeration of all pairs. All of these values are numerical results and are not inputs to the proof.
 
 ## Code
 
