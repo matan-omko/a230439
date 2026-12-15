@@ -6,10 +6,9 @@ The Lean project uses **Lean 4.19.0** and **Mathlib v4.19.0**. All proofs, inclu
 
 ## Verify
 
-With Git and the Lean toolchain manager Elan installed, run the following in this directory. The first run needs network access for dependencies.
+With Git and the Lean toolchain manager Elan installed, run the following in this directory. The first run needs network access for dependencies, pinned in `lake-manifest.json`.
 
 ```sh
-lake update
 lake exe cache get
 lake build
 lake env lean Audit.lean
