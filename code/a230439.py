@@ -8,7 +8,7 @@ upper bound on F. Beyond the table, F(1..144) from data/values.csv seed the rene
 interval of README.md, which needs fewer primes (6 instead of 9 at N = 200). Binaries,
 tables and residues are cached in code/cache/, so an interrupted run resumes by pass.
 --gpu builds solver.cpp with the CUDA kernels of gpu.cu (needs nvcc) for the large jobs.
-OMP_NUM_THREADS sets the threads; jemalloc is preloaded when installed.
+OMP_NUM_THREADS sets the threads (4 by default with --gpu); jemalloc is preloaded when installed.
 """
 import csv, os, shutil, subprocess, sys
 from collections import defaultdict
@@ -79,6 +79,7 @@ def residues(N, p):
         env.update(LD_PRELOAD=JEMALLOC, MALLOC_CONF='dirty_decay_ms:300,muzzy_decay_ms:0')
     if GPU:  # the host thread driving the GPU should not compete with spinning workers
         env.setdefault('OMP_WAIT_POLICY', 'PASSIVE')
+        env.setdefault('OMP_NUM_THREADS', '4')
     r = [0] * (N + 1)
     for a in (0, 1):
         # A pass at budget N' >= N gives the same residues for n <= N.

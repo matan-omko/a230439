@@ -3,15 +3,20 @@
 #include <cstdint>
 namespace gpu {
 using W=uint32_t;
-constexpr int CAP=96<<20, MAXLOAD=1536<<10, MAXPAGES=1<<22;
-struct Stripe {
- int lo, width, pairs, lower, count, diag;
-};
+constexpr int CAP=96<<20, MAXPAGES=16<<20, LINES=56<<20, MAXS=4096, MAXB=65;
+constexpr int FAN=16;
+struct Stripe { int lo,width,base,offset,id; };
+struct Info { int letter, start,old,first,direct,end; };
+struct Layout { Info info[FAN]; };
 struct Result{int i,offset,k,c;};
+struct Join{int table,first,stop,base;}; // negative table for old pivots
+struct Load{int raw,page,key,table,line;};
+void upload(W* p,int nw,int nd);
 W* init();
+W* extra();
 W* other();
 int done(W* p);
-void submit(W* p,int letter,int n,int old,int nw,int nd,int head,const Stripe* stripes,int size,bool first,bool final);
+void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const Stripe* stripes,int size,int direct,int row,int map);
 extern double seconds;
 }
 #ifndef GPU_HEADER
@@ -28,11 +33,25 @@ static U* sums;
 static W *ordered,*second;
 constexpr int counts=65538;
 W* other(){return second;}
-static W *host,*raw,*desc,*pages,*mult,*out,*tmp,*nr;
+static W *host,*raw,*pages,*mult,*out,*nr;
+struct Meta{W key,tag,count,last;};
+struct Bin{int count,start,used,limit;};
+constexpr int MAXPAIR=48<<20;
+struct State{
+  U work;
+  W total,error;
+  Bin bins[MAXS][MAXB];
+  int2 diag[MAXS][256];
+};
+static W *live;
+static State *state;
+static Meta *meta;
+static uint2 *pairs;
 static Result* rem;
 static cudaStream_t stream;
 static cudaEvent_t begin,finish;
 double seconds;
+W* extra(){W* p;CK(cudaMallocHost(&p,CAP*4));return p;}
 W* init(){
   CK(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync));
   CK(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
@@ -41,103 +60,187 @@ W* init(){
   CK(cudaMallocHost(&host,CAP*4));
   CK(cudaMallocHost(&second,CAP*4));
   CK(cudaMalloc(&raw,CAP*4));
-  CK(cudaMalloc(&desc,MAXLOAD*4));
-  CK(cudaMalloc(&pages,size_t(MAXPAGES)*1024));
+  CK(cudaMalloc(&live,4*(CAP/256+65536)));
+  CK(cudaMalloc(&state,sizeof(State)));
+  CK(cudaMalloc(&meta,sizeof(Meta)*MAXPAGES));
+  CK(cudaMalloc(&pairs,sizeof(uint2)*MAXPAIR));
+  CK(cudaMalloc(&pages,size_t(LINES)*128));
   CK(cudaMalloc(&sums,16384*256*8));
   CK(cudaMalloc(&ordered,CAP*4));
   CK(cudaMalloc(&mult,CAP*4));
   CK(cudaMalloc(&out,CAP*4));
-  CK(cudaMalloc(&tmp,16384*256*4));
+
   CK(cudaMalloc(&nr,(counts+16384)*4));
   CK(cudaMalloc(&rem,CAP*4));
   return host;
 }
-__global__ void unpack(const W* raw,const W* desc,W* pages,int count,int head){
-  int i=blockIdx.x;
-  if(i>=count)return;
-  W a=desc[i],len=(raw[a]&255)+1;
-  W *p=pages+((i+head)&(MAXPAGES-1))*256;
+__device__ int slot(int i){return i>=MAXPAGES?i-MAXPAGES:i;}
+__global__ void tables(W* pages,const Load* v,int n){
+  int i=blockIdx.x*blockDim.x+threadIdx.x;
+  if(i<n&&v[i].raw<0){
+    for(int k=0;k<2*v[i].key;k++)pages[v[i].page*32+k]=0;
+  }
+}
+__global__ void unpack(const W* raw,const Load* v,W* pages,Meta* meta,int n){
+  int i=blockIdx.x,x=threadIdx.x;
+  Load m=v[i];if(m.raw<0)return;
+  W a=m.raw,len=(raw[a]&255)+1;
+  W lo=raw[a+1]>>29,hi=raw[a+len]>>29;
+  bool diag=m.table<0&&(i+1==n||v[i+1].raw<0||v[i+1].table!=m.table||W(v[i+1].key)>>16!=W(m.key)>>16);
+  if(diag){lo=0;hi=7;}
   __shared__ W buf[256];
-  buf[threadIdx.x]=0;
+  buf[x]=buf[x+128]=0;
   __syncthreads();
-  if(threadIdx.x<len){
-    W v=raw[a+1+threadIdx.x];
-    buf[v>>24]=v&0xffffff;
+  for(int j=x;j<len;j+=128){
+    W c=raw[a+1+j];buf[c>>24]=c&0xffffff;
   }
   __syncthreads();
-  p[threadIdx.x]=buf[threadIdx.x];
+  for(int y=x+32*lo;y<32*(hi+1);y+=128)pages[W(m.line)*32+y]=buf[y];
+  if(!x){
+    int r=W(m.key)>>16;
+    int last=i+1==n||v[i+1].raw<0||v[i+1].table!=m.table||W(v[i+1].key)>>16!=r;
+    W tag=(W(m.line)&0x3ffffffu)|(lo<<26)|(hi<<29);
+    meta[m.page]={W(m.key),tag,len,last?(raw[a+len]>>24)+1:0};
+    if(m.table>=0){
+      W* z=pages+m.table*32+2*r;
+      if(!i||v[i-1].table!=m.table||W(v[i-1].key)>>16!=r||v[i-1].raw<0)z[0]=m.page;
+      if(last)z[1]=slot(m.page+1);
+    }
+  }
 }
-// One warp computes a 32-by-32 tile. Products in either list have a
-// common destination. The first list contains raw outer products and
-// the second references negated multipliers from higher stripes.
-template<bool split> __global__ void product(const W* __restrict__ raw,const W* __restrict__ pages,
-    W* __restrict__ dst,const W* __restrict__ mult,int n,Stripe s,U* sums,int chunk,bool fold){
+// V is divided into consecutive ranges of 512 pages. Each V page
+// joins every U page of the same row. The second pass fills bins.
+template<bool write> __global__ void join(const Join* js,const W* pages,const Meta* meta,
+        State* st,uint2* pairs,int row,int np,const W* first){
+  Join j=js[blockIdx.x];
+  if(write && st->error==0xffffffffu)return;
+  U work=0;
+  for(int i=j.first+threadIdx.x;i<j.stop;i+=blockDim.x){
+     Meta v=meta[slot(i)];int h=v.key>>16;
+     int x=j.base+(v.key&255);
+     if(j.table<0){
+       h+=-1-j.table;
+       x=(v.key&255)+first[j.base+((v.key>>8)&255)];
+       if(v.last){
+          if(!write){st->diag[x][v.last-1]=make_int2(h,v.tag&0x3ffffff);atomicAdd(&st->error,1);}
+       }else{
+          auto& z=st->bins[x][np];
+          if(write)pairs[z.start+atomicAdd(&z.used,1)]=make_uint2(h,v.tag);
+          else atomicAdd(&z.count,1);
+       }
+       continue;
+     }
+     const W* r=pages+j.table*32+2*h;
+     int end=r[1];
+     for(int k=r[0];k!=end;k=slot(k+1)){
+        Meta u=meta[k];
+        int y=int(u.key&255)-row;
+        if(y<0||y>=np)continue;
+        auto& z=st->bins[x][y];
+        if(write)pairs[z.start+atomicAdd(&z.used,1)]=make_uint2(u.tag,v.tag);
+        else{atomicAdd(&z.count,1);work+=u.count*v.count;}
+     }
+  }
+  if(!write){
+    for(int k=16;k;k>>=1)work+=__shfl_down_sync(~0u,work,k);
+    if(threadIdx.x%32==0&&work)atomicAdd(&st->work,work);
+  }
+}
+__global__ void prefix(State* st,int np,int chunk){
+  auto b=st->bins[blockIdx.x];
+  int i=threadIdx.x;
+  if(i<=np&&b[i].count){
+    int start=atomicAdd(&st->total,b[i].count);
+    b[i].start=start;
+    if(start+b[i].count>MAXPAIR)atomicExch(&st->error,0xffffffffu);
+  }
+  if(!i){
+    int end=0;
+    for(int k=0;k<np;k++){
+       end+=(b[k].count+b[np].count+chunk-1)/chunk;
+       b[k].limit=end;
+    }
+  }
+}
+struct Set{Stripe s[FAN];};
+__global__ void product(const State* st,const uint2* __restrict__ pairs,const W* __restrict__ pages,
+ const W* __restrict__ mult,const W* __restrict__ active,int n,Set set,U* sums,int chunk,int old){
+  Stripe s=set.s[blockIdx.y];sums+=s.offset*n;
+  if(st->error==0xffffffffu)return;
+  int np=(n+255)/256;
+  const Bin* bins=st->bins[s.base];
   int lane=threadIdx.x%32;
-  int r=blockIdx.x*32,c=(blockIdx.y*(blockDim.x/32)+threadIdx.x/32)*32;
+  int cols=(s.width+127)/128;
+  // The grid stride is even. Each warp keeps its column for all tasks.
+  int c=(blockIdx.x%cols)*128+threadIdx.x/32*32;
   if(c>=s.width)return;
-  U t[4][8]={};
-  unsigned cmask=1u<<(24+c/32),rmask=1u<<(24+((r&255)/32));
-  int start=raw[s.pairs+r/256],stop=raw[s.pairs+r/256+1];
-  int direct=(stop-start)/2;
-  int first=split?blockIdx.z*chunk:0;
-  if(split&&first>=direct+s.count)return;
-  int x=(lane%8)*4,y=(lane/8)*8;
-  for(int part=0;part<2;part++){
-    int num=part?s.count:(stop-start)/2;
-    auto list=(const uint2*)(raw+(part?s.lower:start));
-    int a0=first-(part?direct:0);
-    int e=split?min(num,a0+chunk):num;
-    for(int k=split?max(0,a0):0;k<e;k++){
-      uint2 loc=list[k];
-      if(!(loc.y&cmask)||(!part&&!(loc.x&rmask)))continue;
-      loc.x&=MAXPAGES-1;loc.y&=MAXPAGES-1;
-      auto u=part?mult+loc.x*n+r:pages+loc.x*256+(r&255);
-      auto v=pages+loc.y*256+c;
-      uint4 a=*(const uint4*)(u+x);
-      if(part&&!__any_sync(~0u,a.x|a.y|a.z|a.w))continue;
-      uint4 b=*(const uint4*)(v+y),d=*(const uint4*)(v+y+4);
-      W f[4]={a.x,a.y,a.z,a.w};
-      W g[8]={b.x,b.y,b.z,b.w,d.x,d.y,d.z,d.w};
+  int nch=bins[np-1].limit;
+  int pg=0;
+  for(int task=blockIdx.x;task<nch*8*cols;task+=gridDim.x){
+    int id=task/(8*cols);
+    while(id>=bins[pg].limit)++pg;
+    int first=chunk*(id-(pg?bins[pg-1].limit:0));
+    int r=pg*256+((task/cols)%8)*32;
+    if(r>=n)continue;
+    Bin a=bins[pg],b=bins[np];
+    U t[4][8]={}; bool any=false;
+    unsigned ci=c/32,ri=(r&255)/32;
+    int x=(lane%8)*4,y=(lane/8)*8;
+    #pragma unroll
+    for(int part=0;part<2;part++){
+      auto list=pairs+(part?b.start:a.start);
+      int a0=first-(part?a.count:0);
+      int e=min(part?b.count:a.count,a0+chunk);
+      for(int k=max(0,a0);k<e;k+=32){
+        uint2 pair=k+lane<e?list[k+lane]:make_uint2(0,0);
+        bool ok=part?(active[pg*old+pair.x]&(1u<<(24+ri))):(((pair.x>>26)&7)<=ri&&(pair.x>>29)>=ri);
+        W todo=__ballot_sync(~0u,k+lane<e&&((pair.y>>26)&7)<=ci&&(pair.y>>29)>=ci&&ok);
+        any|=todo!=0;while(todo){
+        int bit=__ffs(todo)-1;
+        todo&=todo-1;
+        uint2 loc=make_uint2(__shfl_sync(~0u,pair.x,bit),__shfl_sync(~0u,pair.y,bit));
+        auto u=part?mult+loc.x*n+r:pages+((((loc.x&0x3ffffff)*32)+(r&255))&0x7fffffffu);
+        auto v=pages+((((loc.y&0x3ffffff)*32)+c)&0x7fffffffu);
+        uint4 f4=*(const uint4*)(u+x);
+        
+        uint4 b4=*(const uint4*)(v+y),d=*(const uint4*)(v+y+4);
+        W f[4]={f4.x,f4.y,f4.z,f4.w};
+        W g[8]={b4.x,b4.y,b4.z,b4.w,d.x,d.y,d.z,d.w};
+        #pragma unroll
+        for(int i=0;i<4;i++){
+          #pragma unroll
+          for(int j=0;j<8;j++)t[i][j]+=U(f[i])*g[j];
+        }
+        }
+      }
+    }
+    if(!any)continue;
+    // A unique writer may store a contiguous group of four rows.
+    if(a.count+b.count<=chunk){
       #pragma unroll
-      for(int i=0;i<4;i++){
+      for(int j=0;j<8;j++)if(c+y+j<s.width){
+        auto p=(ulonglong2*)(sums+(c+y+j)*n+r+x);
+        p[0]=make_ulonglong2(t[0][j],t[1][j]);
+        p[1]=make_ulonglong2(t[2][j],t[3][j]);
+      }
+    }else{
+      #pragma unroll
+      for(int j=0;j<8;j++)if(c+y+j<s.width){
         #pragma unroll
-        for(int j=0;j<8;j++)t[i][j]+=U(f[i])*g[j];
+        for(int i=0;i<4;i++){
+          auto p=sums+(c+y+j)*n+r+x+i;
+          atomicAdd(p,a.count+b.count>65279?t[i][j]%P:t[i][j]);
+        }
       }
     }
-  }
-  #pragma unroll
-  for(int j=0;j<8;j++){
-    if(c+y+j<s.width){
-      if(split){
-        #pragma unroll
-        for(int u=0;u<4;u++)atomicAdd(sums+(c+y+j)*n+r+x+u,fold?t[u][j]%P:t[u][j]);
-        continue;
-      }
-      uint4 a;
-      a.x=t[0][j]%P;a.y=t[1][j]%P;a.z=t[2][j]%P;a.w=t[3][j]%P;
-      *(uint4*)(dst+(c+y+j)*n+r+x)=a;
-    }
+
   }
 }
-__global__ void reduce(W* dst,const U* sums,int count){
+__global__ void reduce(W* dst,const U* sums,int n,Set set){
+  Stripe s=set.s[blockIdx.y];int count=n*s.width;
+  dst+=s.lo*n;sums+=s.offset*n;
   int i=blockIdx.x*blockDim.x+threadIdx.x;
   if(i<count)dst[i]=sums[i]%P;
-}
-void launch(Stripe s,int n,bool direct){
-  auto dst=direct?out+s.lo*n:tmp;
-  int chunk=n>=4096?256:128;
-  int largest=s.count;
-  for(int i=0;i<(n+255)/256;i++)
-    largest=std::max(largest,int(s.count+(host[s.pairs+i+1]-host[s.pairs+i])/2));
-  // Fold each partial sum before the atomic add if the combined
-  // length can exceed the safe count for a 24-bit modulus.
-  int parts=(largest+chunk-1)/chunk;
-  if(parts>65535)abort();
-  if(parts>1){
-    CK(cudaMemsetAsync(sums,0,n*s.width*8,stream));
-    product<true><<<dim3(n/32,(s.width+127)/128,parts),128,0,stream>>>(raw,pages,dst,mult,n,s,sums,chunk,largest>65535);
-    reduce<<<(n*s.width+255)/256,256,0,stream>>>(dst,sums,n*s.width);
-  }else product<false><<<dim3(n/32,(s.width+127)/128),128,0,stream>>>(raw,pages,dst,mult,n,s,nullptr,0,false);
 }
 // Each warp solves for two rows. The lane holding the pivot sends its
 // two multipliers to all lanes updating lower columns of this stripe.
@@ -156,8 +259,9 @@ __device__ inline void emit(Result* rem,W* nr,int row,int k,W x){
     if(x&&i<CAP/4)rem[i]={row,j,k,int(x)};
   }
 }
-__global__ void triangular(const W* __restrict__ raw,const W* __restrict__ pages,
-  const W* __restrict__ tmp,W* __restrict__ mult,Result* rem,W* nr,int n,Stripe s){
+__global__ void triangular(const State* __restrict__ st,const W* __restrict__ pages,
+  const U* __restrict__ tmp,W* __restrict__ mult,Result* rem,W* nr,int n,Set set,W* active,int old){
+  Stripe s=set.s[blockIdx.y];tmp+=s.offset*n;
   int lane=threadIdx.x%32;
   int row=2*((blockIdx.x*blockDim.x+threadIdx.x)/32);
   if(row>=n)return;
@@ -166,37 +270,40 @@ __global__ void triangular(const W* __restrict__ raw,const W* __restrict__ pages
   for(int h=0;h<8;h++){
     int k=32*h+lane;
     if(k<s.width){
-      auto v=*(const uint2*)(tmp+k*n+row);
+      auto v=*(const ulonglong2*)(tmp+k*n+row);
       a[h]=v.x;b[h]=v.y;
     }
   }
   #pragma unroll
   for(int h=7;h>=0;--h){
     int k=h*32+lane;
-    int pivot=k<s.width?int(raw[s.diag+k*2]):-1;
+    int pivot=k<s.width?st->diag[s.base][k].x:-1;
     W mask=__ballot_sync(~0u,pivot>=0);
     while(mask){
       int bit=31-__clz(mask);
       mask^=1u<<bit;
       int p=__shfl_sync(~0u,pivot,bit);
-      int g=raw[s.diag+(32*h+bit)*2+1];
+
       W x=0,y=0;
       if(lane==bit){
         x=a[h]%P;y=b[h]%P;
         x=x?P-x:0;y=y?P-y:0;
         *(uint2*)(mult+n*p+row)=make_uint2(x,y);
+        if(x|y)atomicOr(active+(row/256)*old+p,1u<<(24+(row%256)/32));
       }
       x=__shfl_sync(~0u,x,bit);y=__shfl_sync(~0u,y,bit);
+      if(!(x|y))continue;
+      int g=st->diag[s.base][32*h+bit].y;
       #pragma unroll
       for(int l=0;l<=h;l++){
-        auto v=pages[256*g+32*l+lane];
+        auto v=pages[32*g+32*l+lane];
         a[l]+=U(x)*v;b[l]+=U(y)*v;
       }
     }
     {
       W x=pivot<0&&k<s.width?a[h]%P:0,y=pivot<0&&k<s.width?b[h]%P:0;
-      emit(rem,nr,row,s.lo+k,x);
-      emit(rem,nr,row+1,s.lo+k,y);
+      emit(rem,nr,s.id*n+row,s.lo+k,x);
+      emit(rem,nr,s.id*n+row+1,s.lo+k,y);
     }
   }
 }
@@ -220,14 +327,16 @@ __global__ void transpose(const W* out,W* ordered,int n,int old){
 // direct offset, direct word count, then number of residual entries.
 // Residuals immediately follow the direct words. Only the first two
 // words are shared counters (payload end, residual count).
-__global__ void encode(W* packed,const W* ordered,const W* nr,int n,int old,int letter){
+__global__ void encode(W* packed,const W* ordered,const W* nr,int n,int stride,Layout shape){
+  auto h=shape.info[blockIdx.y];
+  int old=h.old,letter=h.letter;
   int row=(blockIdx.x*blockDim.x+threadIdx.x)/32,lane=threadIdx.x%32;
   if(row>=n)return;
   // Too many residuals => the CPU reruns this range. Keep the
   // offset counter bounded even on an oversized, discarded result.
   if(nr[0]>CAP/4)return;
   W count=0;
-  auto v=ordered+row*old;
+  auto v=ordered+row*stride+h.start;row+=n*blockIdx.y;
   for(int i=0;i<old;i+=256){
     W nnz=0;
     #pragma unroll
@@ -260,9 +369,13 @@ __global__ void encode(W* packed,const W* ordered,const W* nr,int n,int old,int 
     }
   }
 }
-__global__ void scatter(W* packed,const Result* rem,const W* nr,int n,int old){
+__global__ void scatter(const State *st,W* packed,const Result* rem,const W* nr,int n,int old){
   int i=blockIdx.x*blockDim.x+threadIdx.x;
-  if(i==0)packed[1]=nr[0];
+  if(i==0){
+    packed[1]=nr[0];
+    auto h=packed+2+3*n+old;
+    h[0]=st->work;h[1]=st->work>>32;h[2]=st->total;h[3]=st->error;
+  }
   if(i<old)packed[2+3*n+i]=nr[1+i];
   if(packed[0]>CAP||nr[0]>CAP/4)return;
   for(;i<nr[0];i+=gridDim.x*blockDim.x){
@@ -273,26 +386,62 @@ __global__ void scatter(W* packed,const Result* rem,const W* nr,int n,int old){
 }
 static int initial;
 __global__ void setheader(W* p,int value){*p=value;}
-void submit(W* p,int letter,int n,int old,int nw,int nd,int head,const Stripe* stripes,int size,bool first,bool final){
+void upload(W* p,int nw,int nd){
+  CK(cudaMemcpyAsync(raw,p,(nw+5*nd)*4,cudaMemcpyHostToDevice,stream));
+  auto v=(const Load*)(raw+nw);
+  tables<<<(nd+127)/128,128,0,stream>>>(pages,v,nd);
+  unpack<<<nd,128,0,stream>>>(raw,v,pages,meta,nd);
+  CK(cudaStreamSynchronize(stream));
+}
+static int check;
+void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const Stripe* stripes,int size,int direct,int row,int map){
   host=p;
   CK(cudaEventRecord(begin,stream));
-  CK(cudaMemcpyAsync(raw,host,nw*4,cudaMemcpyHostToDevice,stream));
-  if(nd)CK(cudaMemcpyAsync(desc,host+nw,nd*4,cudaMemcpyHostToDevice,stream));
-  if(first)CK(cudaMemsetAsync(nr,0,4*(counts+n),stream));
-  if(nd)unpack<<<nd,256,0,stream>>>(raw,desc,pages,nd,head);
-  for(int i=size-1;i>=0;--i){
-    auto s=stripes[i];bool direct=s.diag<0;
-    launch(s,n,direct);
-    if(!direct)triangular<<<(n+7)/8,128,0,stream>>>(raw,pages,tmp,mult,rem,nr,n,s);
+  CK(cudaMemcpyAsync(raw,host,(nw+5*nd+4*nj)*4,cudaMemcpyHostToDevice,stream));
+  CK(cudaMemsetAsync(live,0,4*((n+255)/256)*old,stream));
+  CK(cudaMemsetAsync(nr,0,4*(counts+cnt*n),stream));
+  CK(cudaMemsetAsync(state,0,16+size*MAXB*sizeof(Bin),stream));
+  CK(cudaMemsetAsync(state->diag,255,size*256*sizeof(int2),stream));
+  if(nd){
+    auto v=(const Load*)(raw+nw);
+    tables<<<(nd+127)/128,128,0,stream>>>(pages,v,nd);
+    unpack<<<nd,128,0,stream>>>(raw,v,pages,meta,nd);
   }
-  if(!final){CK(cudaEventRecord(finish,stream));return;}
+  auto list=(const Join*)(raw+nw+5*nd);
+  join<false><<<nj,128,0,stream>>>(list,pages,meta,state,pairs,row,(n+255)/256,raw+map);
+  int chunk=n>=4096?256:n>=2048?128:n>=768?64:32;
+  prefix<<<size,96,0,stream>>>(state,(n+255)/256,chunk);
+  join<true><<<nj,128,0,stream>>>(list,pages,meta,state,pairs,row,(n+255)/256,raw+map);
+  for(int phase=0;phase<=1;phase++){
+    int height=0;
+    for(int j=0;j<cnt;j++){
+      auto h=shape.info[j];height=std::max(height,phase?h.direct-h.first:h.end-h.direct);
+    }
+    for(int i=height-1;i>=0;--i){
+      Set set;
+      int l=0,area=0,w=0;
+      for(int j=0;j<cnt;j++){
+        auto h=shape.info[j];
+        int k=(phase?h.first:h.direct)+i;
+        if(k>=(phase?h.direct:h.end))continue;
+        auto s=stripes[k];if(s.width<=0)continue;
+        s.id=j;s.base=k;s.offset=area;set.s[l++]=s;area+=s.width;w=std::max(w,s.width);
+      }
+      if(!l)continue;
+      CK(cudaMemsetAsync(sums,0,n*area*8,stream));
+      int grid=std::min(1200,std::max(128,n/2));
+      product<<<dim3(grid,l),128,0,stream>>>(state,pairs,pages,mult,live,n,set,sums,chunk,old);
+      if(!phase)triangular<<<dim3((n+7)/8,l),128,0,stream>>>(state,pages,sums,mult,rem,nr,n,set,live,old);
+      else reduce<<<dim3((n*w+255)/256,l),256,0,stream>>>(out,sums,n,set);
+    }
+  }
   combine<<<(n*old+255)/256,256,0,stream>>>(out,mult,n*old,nr,n);
   transpose<<<dim3(n/32,(old+31)/32),dim3(32,8),0,stream>>>(out,ordered,n,old);
   // Use the dead direct buffer for the compressed result.
-  int header=2+3*n+old;
+  int header=6+3*cnt*n+old;check=header-1;
   setheader<<<1,1,0,stream>>>(out,header);
-  encode<<<(n+3)/4,128,0,stream>>>(out,ordered,nr,n,old,letter);
-  scatter<<<std::max(512,(old+255)/256),256,0,stream>>>(out,rem,nr,n,old);
+  encode<<<dim3((n+3)/4,cnt),128,0,stream>>>(out,ordered,nr,n,old,shape);
+  scatter<<<std::max(512,(old+255)/256),256,0,stream>>>(state,out,rem,nr,n*cnt,old);
   CK(cudaPeekAtLastError());
   initial=std::min(CAP,header+n*old*3/4);
   CK(cudaMemcpyAsync(host,out,initial*4,cudaMemcpyDeviceToHost,stream));
@@ -303,7 +452,7 @@ int done(W* p){
   float ms;
   CK(cudaEventElapsedTime(&ms,begin,finish));seconds+=ms*.001;
   if(!p)return 0;
-  if(p[0]>CAP||p[1]>CAP/4)return -1;
+  if(p[check]==0xffffffffu||p[0]>CAP||p[1]>CAP/4)return -1;
   if(p[0]>initial){
     CK(cudaMemcpyAsync(p+initial,out+initial,(p[0]-initial)*4,cudaMemcpyDeviceToHost,stream));
     CK(cudaStreamSynchronize(stream));

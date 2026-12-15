@@ -30,7 +30,7 @@ using V=vector<Item>;
 #include <immintrin.h>
 // Each page encodes up to 256 nonzeros of one letter, aligned on 256 ids.
 // First word = aligned key + (count-1), then (low 8 bits of id, residue).
-// With -DGPU, T=2 trailing words record the last CUDA cache ticket.
+// With -DGPU, T=2 trailing words pad each page (the device layout).
 #ifdef GPU
 constexpr int T=2;
 #else
@@ -57,13 +57,18 @@ void pack(Row& r,const V& v,int head=0){
   }
   if(last!=-1)for(int t=0;t<T;t++)r.push_back(0);
 }
+struct Ticket{int width=0;U serial=0,line=0;int table=0,start=0,end=0;};
+struct Group{int start,end;Ticket ticket;};
 struct Space{
+ vector<Group> groups;
+ vector<int> weight; int maxcol[M]={};
  vector<Row> R;
  vector<int> pivot;
  int size()const{return R.size();}
  void insert(V&& v){
    if(size()>mask)abort();
-   pivot.push_back(v.back().k);
+   for(auto [k,c]:v)maxcol[k>>sh]=max(maxcol[k>>sh],int(k&mask)+1);
+   pivot.push_back(v.back().k);weight.push_back(v.size());
    Row r; r.reserve(v.size()+8);pack(r,v);r.shrink_to_fit();
    R.push_back(move(r));
  }
@@ -72,8 +77,10 @@ struct Space{
 // Group storage by last possible use. A slice with head h cannot
 // participate after q=h, nor after q=max head of the opposite row.
 // A pair looked up in gather has both lifetimes >= q by construction.
-struct Slice{Ptr p;int words;};
+struct Slice{Ptr p;int words;int life=0;};
 struct Column{
+ Ticket ticket;
+ U words=0;
  Row data;
  vector<Row> slabs;
  vector<Slice> off;
@@ -104,7 +111,7 @@ struct Source{
        do{k+=len(r[k])+1+T;}while(k<r.size()&&int(r[k]>>sh)==h);
        if(!h)continue;
        auto& z=cols[min(h,limit[i])].data;
-       cols[h].off[i]={z.data()+z.size(),int(k-a)};
+       cols[h].off[i]={z.data()+z.size(),int(k-a),min(h,limit[i])}; cols[h].words+=k-a;
        z.insert(z.end(),r.begin()+a,r.begin()+k);
      }
      Row().swap(r);
@@ -129,7 +136,12 @@ struct Stripe{
   int lo,hi;
   vector<Part> lower;
 };
+struct Input{Column *u,*v;int b,q;};
 struct Job{
+  vector<Input> refs; U estimate=0;
+  int m; bool cpu=false; W* loan=nullptr; U oldwork=0;
+  int first[M+1];
+
   int a,o,old,n,width,off[M+2];
   Space *dst;
   vector<V> out,rem;
@@ -146,44 +158,61 @@ struct Job{
 };
 U work=0,elim=0,scan=0;
 struct Batch{Job* j; int lo,hi; U cost;};
-struct Pending{vector<Outer> ops;U work=0;};
-void gather(int d,Job jobs[][M],vector<Job*>& Q){
-  int nq=N-d;
-  vector<Pending> bucket((nq+1)*3*(d+1));
-  #pragma omp parallel for schedule(dynamic,1) if(nq>4)
-  for(int q=1;q<=nq;q++){
-    for(int o=0;o<3;o++){
-      auto& s=src[d+q][o];
-      if(!s.n)continue;
-      auto emit=[&](int t,Column& z,Column* cols){
-        if(t<q%2||z.off.empty())return;
-        for(int y=q+1;y<=d+q;y++){
-          auto& w=cols[y];if(w.off.empty())continue;
-          int k=y-q,b=q%k,a=k-b;
-          auto& j=bucket[(q*3+t-q%2)*(d+1)+a];
-          for(int i=0;i<s.n;i++){
-            if(!z.off[i].words||!w.off[i].words)continue;
-            Ptr v=w.off[i].p,ve=v+w.off[i].words;
-            int ny=0;for(auto p=v;p<ve;p=nextp(p))ny+=len(*p);
-            for(Ptr u=z.off[i].p;u<z.off[i].p+z.off[i].words;u=nextp(u)){
-               j.ops.push_back({u,v,ve,b});j.work+=U(len(*u))*ny;
-            }
-          }
-        }
-      };
-      emit(o,s.x[q],s.y); emit(2-o,s.y[q],s.x);
+// CPU path for small or oversized jobs. Materialize only on demand.
+void prepare(Job& j){
+  if(!j.pages.empty())return;
+  int old=j.old,n=j.n;
+  j.diag.resize(old);j.nnz.resize(old);
+  for(int h=0;h<old;h++){
+    int k=j.dst->pivot[h],col=j.off[k>>sh]+(k&mask);
+    auto &r=j.dst->R[h];
+    for(Ptr p=r.data();p<r.data()+r.size();p=nextp(p)){
+      j.nnz[h]+=len(*p);if(base(*p)==base(k)){j.diag[h]=p;break;}
+      j.stripes[j.first[*p>>sh]+((*p&mask)/L)].lower.push_back({p,col,h});
     }
   }
-  for(int a=1;a<=d;a++)for(int o=0;o<3;o++){
-    auto &j=jobs[o][a];
-    for(int q=1;q<=nq;q++)j.work+=bucket[(q*3+o)*(d+1)+a].work;
-    if(j.work){j.a=a;j.o=o;Q.push_back(&j);}
+  j.pages.resize((n+L-1)/L);
+  sort(j.refs.begin(),j.refs.end(),[](Input a,Input b){return a.b<b.b;});
+  j.work=0;
+  for(auto [z,w,b,q]:j.refs)for(int i=0;i<(int)z->off.size();i++){
+    auto a=z->off[i],c=w->off[i];
+    if(a.life<q||c.life<q)continue;
+    Ptr v=c.p,ve=v+c.words;
+    int ny=0;for(auto p=v;p<ve;p=nextp(p))ny+=len(*p);
+    for(Ptr u=a.p;u<a.p+a.words;u=nextp(u)){
+      auto& pg=j.pages[(*u&mask)/L];
+      pg.ops.push_back({u,v,ve,b});
+      j.work+=U(len(*u))*ny;pg.cost+=len(*u)*U(ve-v);
+    }
   }
-  sort(Q.begin(),Q.end(),[](auto x,auto y){return x->work>y->work;});
+}
+void gather(int d,Job jobs[][M],vector<Job*>& Q){
+  for(int q=1;q<=N-d;q++)for(int o=0;o<3;o++){
+    auto& s=src[d+q][o];
+    if(!s.n)continue;
+    auto emit=[&](int t,Column& z,Column* cols){
+      if(t<q%2||!z.words)return;
+      for(int y=q+1;y<=d+q;y++){
+        auto& w=cols[y];if(!w.words)continue;
+        int k=y-q,b=q%k,a=k-b;
+        auto& j=jobs[t-q%2][a];
+        if(j.refs.empty()){j.o=t-q%2;j.a=a;Q.push_back(&j);}
+        j.refs.push_back({&z,&w,b,q});
+        j.estimate+=(z.words*w.words+s.n-1)/s.n;
+      }
+    };
+    emit(o,s.x[q],s.y);emit(2-o,s.y[q],s.x);
+  }
+  sort(Q.begin(),Q.end(),[](auto x,auto y){return x->estimate>y->estimate;});
+#ifdef GPU
+  constexpr double threshold=0.65e6;  // smaller jobs stay on the CPU
+#else
+  constexpr double threshold=HUGE_VAL;
+#endif
   #pragma omp parallel for schedule(dynamic,1) if(Q.size()>5)
   for(int z=0;z<(int)Q.size();z++){
     auto& j=*Q[z];
-    int a=j.a,o=j.o,t=2-o-a%2,m=d-a;
+    int a=j.a,o=j.o,t=2-o-a%2,m=j.m=d-a;
     assert(t>=0);
     j.dst=&B[m][t];
     int n=j.n=B[d][o].size();j.out.resize(n);j.rem.resize(n);
@@ -195,41 +224,17 @@ void gather(int d,Job jobs[][M],vector<Job*>& Q){
     }
     j.width=off[m+1]=width;
     if(U(max(n,old))+2>=safe)abort();
-    j.piv.assign(width,-1); j.nnz.resize(old);j.diag.resize(old);
-    // Direct columns are [0,old). Column old denotes epsilon.
-    // Split each old pivot row at page boundaries. The last page
-    // (diag) is applied when we encounter the pivot in the descending
-    // traversal. Defer the earlier pages to the target stripes. No
-    // intervening pivot needs those entries before we get there.
-    vector<int> first(m+1);
+    j.piv.assign(width,-1);
     for(int b=0;b<=m;b++){
-      first[b]=j.stripes.size();
+      j.first[b]=j.stripes.size();
       for(int i=off[b];i<off[b+1];i+=L)j.stripes.push_back({i,min(i+L,off[b+1]),{}});
     }
     for(int h=0;h<old;h++){
       int k=j.dst->pivot[h],col=off[k>>sh]+(k&mask);
       assert(j.piv[col]==-1);j.piv[col]=h;
-      auto &r=j.dst->R[h];
-      for(Ptr p=r.data();p<r.data()+r.size();p=nextp(p)){
-        j.nnz[h]+=len(*p);if(base(*p)==base(k)){j.diag[h]=p;break;}
-        j.stripes[first[*p>>sh]+((*p&mask)/L)].lower.push_back({p,col,h});
-      }
     }
-    int np=(n+L-1)/L;
-    j.pages.resize(np);
-    vector<int> pos(np*(m+1));
-    for(int q=1;q<=nq;q++)for(auto g:bucket[(q*3+o)*(d+1)+a].ops)
-       ++pos[((*g.u&mask)/L)*(m+1)+g.b];
-    for(int i=0;i<np;i++){
-       int sum=0;
-       for(int b=0;b<=m;b++){auto& v=pos[i*(m+1)+b];int l=v;v=sum;sum+=l;}
-       j.pages[i].ops.resize(sum);
-    }
-    for(int q=1;q<=nq;q++)for(auto g:bucket[(q*3+o)*(d+1)+a].ops){
-      int i=(*g.u&mask)/L;
-      auto& pg=j.pages[i];pg.ops[pos[i*(m+1)+g.b]++]=g;
-      pg.cost+=len(*g.u)*U(g.ve-g.v);
-    }
+    j.cpu=j.estimate<threshold;
+    if(j.cpu)prepare(j);
   }
 }
 // One 32-row task uses two 16-lane vectors. Keep all updates
@@ -321,7 +326,108 @@ U run(const Batch& task){
 }
 // Only residuals with zeros in all old pivot coordinates reach this
 // step. Each (a,o) job owns one distinct destination, B[d-a,2-o-a%2].
+#ifdef GPU
+// Compress the surviving support of a job after eliminating the old pivots.
+// Any fresh row is a linear combination of these inputs. Columns outside
+// their union remain zero. Use short dense runs inside the compact space.
+struct Fresh{
+ struct Run{int pos,from,count;};
+ vector<int> coef;
+ vector<Run> runs;
+ int nnz=0;
+ void push(int i,int y){
+    ++nnz;
+    if(runs.empty()||i+5<runs.back().pos)
+       runs.push_back({i,int(coef.size()),0});
+    auto& r=runs.back();
+    int gap=r.pos-i;
+    for(int k=0;k<gap;k++)coef.push_back(0);
+    coef.push_back(y);
+    r.pos=i-1;r.count+=gap+1;
+ }
+ void seal(){
+    reverse(coef.begin(),coef.end());
+    for(auto& r:runs){r.pos++;r.from=int(coef.size())-r.from-r.count;}
+ }
+ void apply(U* __restrict__ w,W f)const{
+    auto factor=_mm256_set1_epi64x(f);
+    for(auto r:runs){
+      U* dst=w+r.pos;
+      const int* src=coef.data()+r.from;
+      int a=0;
+      for(;a+4<=r.count;a+=4){
+        auto x=_mm256_cvtepu32_epi64(_mm_loadu_si128((const __m128i*)(src+a)));
+        auto y=_mm256_loadu_si256((const __m256i*)(dst+a));
+        _mm256_storeu_si256((__m256i*)(dst+a),_mm256_add_epi64(y,_mm256_mul_epu32(factor,x)));
+      }
+      for(;a<r.count;a++)dst[a]+=U(f)*src[a];
+    }
+ }
+};
+void compact(Job& j){
+  int old=j.old;
+  auto& map=j.piv;
+  // Only called with successfully packed GPU results.
+  for(auto r:j.packed)if(r.nrem){
+    auto p=r.direct+r.words;
+    for(int k=0;k<r.nrem;k++){
+       int a=p[k*2];if(map[a]>=0)abort();
+       map[a]=-2;
+    }
+  }
+  vector<int> key;
+  for(int b=0;b<=j.m;b++)for(int i=j.off[b];i<j.off[b+1];i++)if(map[i]==-2){
+    map[i]=key.size();
+    key.push_back((b<<sh)+(i-j.off[b]));
+  }
+  vector<int> piv(key.size(),-1);
+  vector<Fresh> fresh;
+  vector<U> buf(key.size());
+  for(int i=0;i<j.n;i++){
+    auto r=j.packed[i];if(!r.nrem)continue;
+    auto p=r.direct+r.words;
+    auto& out=j.out[i];
+    int maxk=map[p[0]];
+    fill(buf.begin(),buf.begin()+maxk+1,0);
+    for(int k=0;k<r.nrem;k++)buf[map[p[2*k]]]=p[2*k+1];
+    for(int k=maxk;k>=0;k--){
+       if(!buf[k])continue;
+       int c=buf[k]%P;
+       if(!c)continue;
+       int h=piv[k];
+       if(h<0){
+          h=piv[k]=fresh.size();
+          auto& v=fresh.emplace_back();
+          int s=inv(c); V newrow;
+          for(int y=k;y>=0;y--)if(buf[y]){
+            int l=buf[y]%P;
+            if(l){
+              int a=mul(l,s);
+              newrow.push_back({key[y],a});
+              v.push(y,a);
+            }
+          }
+          v.seal();
+          reverse(newrow.begin(),newrow.end());
+          j.dst->insert(move(newrow));
+          out.push_back({old+h,c});break;
+       }
+       j.elim+=fresh[h].nnz;
+       fresh[h].apply(buf.data(),P-c);
+       out.push_back({old+h,c});
+    }
+    sort(out.begin(),out.end(),[](Item a,Item b){return a.k<b.k;});
+  }
+}
+#endif
 void finish(int d,Job& j){
+#ifdef GPU
+  if(j.pages.empty()&&!j.packed.empty()&&j.n>=256){
+    U total=0;for(auto r:j.packed)total+=r.nrem;
+    if(!total)return;
+    if(total>=4000){compact(j);return;}
+  }
+#endif
   int m=d-j.a;
   auto& dst=*j.dst;int old=j.old,width=j.width;auto off=j.off;
   vector<U> buf(width);
@@ -362,7 +468,7 @@ void finish(int d,Job& j){
         fresh.push_back(move(local));out.push_back({h,c});
         break;
       }
-      assert(h>=old);
+      if(h<old){fprintf(stderr,"old pivot failure d %d a %d o %d old %d i %d k %d h %d maxk %d nrem %d\n",d,j.a,j.o,old,i,k,h,maxk,r.nrem);abort();}
       auto& q=fresh[h-old];j.elim+=q.size();
       U f=P-c;
       for(auto [x,y]:q)buf[x]+=f*y;
@@ -372,244 +478,16 @@ void finish(int d,Job& j){
     V().swap(v);
   }
 }
+vector<int> limits[3];
+void complete(int d,Job& j){
 #ifdef GPU
-#define GPU_HEADER
-#include "gpu.cu"
-namespace offload {
-struct Spill{};
-double packing=0,device=0,readback=0;
-U submitted=0,words=0,expanded=0,gwork=0,fallback=0,gelim=0,lookups=0,splits=0;
-W *host,*spare;
-U serial=gpu::MAXPAGES;
-int layer=0;
-void init(){host=gpu::init();spare=gpu::other();}
-
-// One host thread owns the stream, the ring of expanded GPU pages and
-// the trailing two words of each immutable packed page. Even if the CPU
-// moves the row, its device copy is still valid. No slot already used in
-// a submission can wrap before it finishes, since we reserve MAXLOAD
-// fresh slots and run all submissions on the same stream.
-struct Builder{
- vector<W> desc;
- U start=serial;
- int pos=0;
- int reserve(int k){
-   if(k>=gpu::CAP-pos)throw Spill();
-   int at=pos;pos+=k;return at;
- }
- W cached(Ptr p){
-   ++lookups;
-   int n=len(*p);
-   U ticket;memcpy(&ticket,p+n+1,8);
-   if(ticket<start-(gpu::MAXPAGES-gpu::MAXLOAD)){
-     if(desc.size()>=gpu::MAXLOAD)throw Spill();
-     int at=reserve(n+1);
-     memcpy(host+at,p,(n+1)*4);desc.push_back(at);
-     ticket=serial++;
-     memcpy(const_cast<W*>(p)+n+1,&ticket,8);
-   }
-   W m=(255u<<(id(p[1])/32)) & (255u>>((255-id(p[n]))/32));
-   return W(ticket&(gpu::MAXPAGES-1))|(m<<24);
- }
- int pairspace(int n){pos+=pos&1;return reserve(n*2);}
-};
-struct PendingJob{Job* j=nullptr;int lo,hi,n;bool final;};
-PendingJob last;
-U collect(){
-  if(!last.j)return 0;
-  auto [ptr,lo,hi,n,final]=last;
-  last.j=nullptr;
-  auto& j=*ptr;
-  double t=omp_get_wtime();
-  int size=gpu::done(final?spare:nullptr);
-  double t1=omp_get_wtime();device+=t1-t;
-  if(!final)return 0;
-  if(size<0){
-    U sum=0;fallback++;
-    for(int i=lo;i<hi;i+=TILE)sum+=run({&j,i,min(hi,i+TILE),0});
-    return sum;
-  }
-  words+=size;
-  U cnt=0;
-  for(int i=0;i<j.old;i++)cnt+=U(j.nnz[i])*spare[2+3*n+i];
-  int header=2+3*n+j.old;
-  j.buffers.emplace_back(new W[size-header]);
-  auto dst=j.buffers.back().get();
-  memcpy(dst,spare+header,(size-header)*4);
-  for(int i=lo;i<hi;i++){
-    auto hdr=spare+2+3*(i-lo);
-    j.packed[i]={dst+(hdr[0]-header),int(hdr[1]),int(hdr[2])};
-  }
-  gelim+=cnt;
-  readback+=omp_get_wtime()-t1;
-  return cnt;
-}
-// Build short lists for each output stripe. Split large jobs in two
-// dimensions. Keep the multipliers from higher stripes between uploads.
-// A spill before a stripe is sent invalidates all ticket reservations.
-struct Pair {Ptr u,v;};
-struct Plan{
-  int lo,width;
-  U bound=0;
-  vector<Pair> ops;
-};
-void send(Job& j,int start,int end,U& el){
-  int np=end-start,n=((min(j.n,L*end)-L*start+31)/32)*32;
-  if(n>16384 || U(n)*j.old>gpu::CAP/3 || U(n)*j.width>=INT_MAX)throw Spill();
-  double t=omp_get_wtime();
-  vector<Plan> plan;
-  int first[M+1]={};
-  for(int k=0;k<j.old;k+=L)plan.push_back({k,min(L,j.old-k)});
-  int direct=plan.size();
-  for(auto& v:j.stripes)plan.push_back({v.lo,v.hi-v.lo});
-  int st=direct;
-  for(int k=0;k<=layer-j.a;k++){
-    first[k]=st;st+=(j.off[k+1]-j.off[k]+L-1)/L;
-  }
-  int size=plan.size();
-  vector<int> stop(size*np);
-  for(int i=start;i<end;i++){
-    auto cnt=stop.data()+(i-start)*size;
-    for(auto& g:j.pages[i].ops){
-      int off=g.b?first[g.b]:0;
-      for(auto v=g.v;v<g.ve;v=nextp(v)){
-        auto& h=plan[off+(*v&mask)/L];
-        h.ops.push_back({g.u,v});
-        h.bound+=len(*g.u)+len(*v)+6;
-      }
-    }
-    for(int x=0;x<size;x++)cnt[x]=plan[x].ops.size();
-  }
-  Builder b;
-  vector<gpu::Stripe> list;
-  bool init=true;
-  auto submit=[&](bool final){
-    if(list.empty()&&!final)return;
-    int nw=b.pos,nd=b.desc.size();
-    if(nd)memcpy(host+b.reserve(nd),b.desc.data(),nd*4);
-    words+=b.pos;expanded+=nd;submitted++;
-    packing+=omp_get_wtime()-t;
-    el+=collect();
-    double t1=omp_get_wtime();
-    reverse(list.begin(),list.end());
-    gpu::submit(host,j.a,n,j.old,nw,nd,b.start&(gpu::MAXPAGES-1),list.data(),list.size(),init,final);
-    swap(host,spare);
-    last={&j,L*start,min(j.n,L*end),n,final};
-    device+=omp_get_wtime()-t1;
-    b.pos=0;b.start=serial;b.desc.clear();list.clear();init=false;
-    t=omp_get_wtime();
-  };
-  for(int x=size-1;x>=0;--x){
-    auto& p=plan[x];
-    int count=x>=direct?j.stripes[x-direct].lower.size():0;
-    U extra=count+p.width+2*p.ops.size();
-    if(b.pos+b.desc.size()+p.bound+260ull*(count+p.width)+np+8>=gpu::CAP ||
-       b.desc.size()+extra>=gpu::MAXLOAD)submit(false);
-    gpu::Stripe s{p.lo,p.width,b.reserve(np+1),0,count,-1};
-    int at=b.pairspace(p.ops.size());
-    host[s.pairs]=at;
-    for(int i=0;i<np;i++)host[s.pairs+i+1]=at+2*stop[x+i*size];
-    if(np&&stop[x+(np-1)*size]>=8000000)throw Spill();
-    for(auto [u,v]:p.ops){
-      host[at++]=b.cached(u);host[at++]=b.cached(v);
-    }
-    if(x>=direct){
-      auto& v=j.stripes[x-direct];
-      at=s.lower=b.pairspace(count);
-      for(auto [q,k,h]:v.lower){
-        host[at++]=h;host[at++]=b.cached(q);
-      }
-      at=s.diag=b.pairspace(s.width);
-      bool has=false;
-      for(int k=v.lo;k<v.hi;k++){
-        int h=j.piv[k];has|=h>=0;
-        host[at++]=h;host[at++]=h<0?0:b.cached(j.diag[h])&(gpu::MAXPAGES-1);
-      }
-      if(!has&&!count&&p.ops.empty())continue;
-    }
-    list.push_back(s);
-  }
-  submit(true);
-}
-U solve(Job& j,int i,int end){
-  U e=0;
-  const U before=serial;
-  try{
-    send(j,i,end,e);
-    for(;i<end;i++)gwork+=j.pages[i].cost;
-  }catch(Spill&){
-    // Size checks usually split a large job before touching any
-    // tickets. Preserve resident pages in that case.
-    if(serial!=before)serial+=gpu::MAXPAGES;
-    if(end>i+1){
-      int m=(end+i)/2;
-      splits++;e+=solve(j,i,m);e+=solve(j,m,end);
-    }else{
-      fallback++;
-      for(int k=i*L;k<min(j.n,end*L);k+=TILE)e+=run({&j,k,min(j.n,k+TILE),0});
-    }
-  }
-  return e;
-}
-void report(){
-  cerr<<"gpu jobs "<<submitted<<" pack "<<packing<<" device "<<device<<" event "<<gpu::seconds<<" read "<<readback<<" words "<<words<<" expanded "<<expanded<<" lookups "<<lookups<<" pageWork "<<gwork<<" gElim "<<gelim<<" fallback "<<fallback<<" splits "<<splits<<"\n";
-}
-}
-#endif
-double tprep=0,tfinish=0,trun=0;
-U sumold=0;
-void update(int d){
-  double t0=omp_get_wtime();
-  Job jobs[3][M];
-  vector<Job*> Q; gather(d,jobs,Q);
-  vector<Batch> tasks;vector<Job*> device;
-  for(auto j:Q){
-#ifdef GPU
-    if(j->work>=12e6){device.push_back(j);j->packed.resize(j->n);continue;}
-#endif
-    for(int i=0;i<j->n;i+=TILE){
-      auto &pg=j->pages[i/L];
-      if(pg.cost)tasks.push_back({j,i,min(i+TILE,j->n),pg.cost});
-    }
-  }
-  sort(tasks.begin(),tasks.end(),[](auto x,auto y){return x.cost>y.cost;});
-  double t1=omp_get_wtime(); tprep+=t1-t0;
-  U el=0;
-  // Keep the expensive jobs on the GPU even under a tight CPU quota.
-  #pragma omp parallel reduction(+:el) if(tasks.size()>12||!device.empty())
-  {
-#ifdef GPU
-    #pragma omp master
-    {
-      offload::layer=d;
-      for(auto j:device)el+=offload::solve(*j,0,j->pages.size());
-      el+=offload::collect();
+    if(j.cpu)for(int i=0;i<j.n;i+=TILE){
+      auto& pg=j.pages[i/L];if(pg.cost)j.oldwork+=run({&j,i,min(j.n,i+TILE),pg.cost});
     }
 #endif
-    #pragma omp for schedule(dynamic,1)
-    for(int k=0;k<(int)tasks.size();k++)el+=run(tasks[k]);
-  }
-  sumold+=el;elim+=el;double t2=omp_get_wtime();trun+=t2-t1;
-  #pragma omp parallel for schedule(dynamic,1) if(Q.size()>12)
-  for(int k=0;k<(int)Q.size();k++)finish(d,*Q[k]);
-  for(auto j:Q){
-    work+=j->work;elim+=j->elim;
-    for(auto& p:j->pages)scan+=p.ops.size();
-  }
-  double t3=omp_get_wtime();tfinish+=t3-t2;
-  // Produce each partner directly in columns grouped by last use.
-  // Each job owns one head. Move its slabs to the lifetime buckets
-  // only after all writers have finished, preserving slice addresses.
-  vector<int> lim[3];
-  for(int o=0;o<3;o++){
-    auto& srcrow=src[d][o];
-    srcrow.n=B[d][o].size();
-    lim[o]=Source::limits(B[d][o].R,srcrow.n);
-  }
-  #pragma omp parallel for schedule(dynamic,1) if(Q.size()>8)
-  for(int k=0;k<(int)Q.size();k++){
-    auto& j=*Q[k];
-    vector<Job::Page>().swap(j.pages);vector<Stripe>().swap(j.stripes);
+    finish(d,j);
+    auto& lim=limits;
+    vector<Stripe>().swap(j.stripes);
     auto& idx=src[d][j.o].y[j.a].off;
     idx.resize(j.n);j.slabs.resize(j.a+1);
     size_t cnt[M]={};
@@ -631,13 +509,416 @@ void update(int d){
       auto r=j.packed[i];
       if(r.words)v.insert(v.end(),r.direct,r.direct+r.words);
       pack(v,j.out[i],j.a);
-      if(v.size()!=pos)idx[i]={v.data()+pos,int(v.size()-pos)};
+      if(v.size()!=pos){
+        idx[i]={v.data()+pos,int(v.size()-pos),life};
+        src[d][j.o].y[j.a].words+=v.size()-pos;
+      }
     }
     vector<V>().swap(j.out);j.buffers.clear();
   }
+
+#ifdef GPU
+// One submitter, the other threads drain CPU jobs and completed GPU results.
+// A worker owns each destination. A pinned buffer can be reused only
+// after its direct coefficients have reached their lifetime slabs.
+struct Queue {
+ mutex mu; condition_variable cv;
+ vector<W*> available;unordered_map<W*,int> users;
+ void borrow(W* p,int n){lock_guard lk(mu);users[p]=n;}
+ deque<Job*> jobs;
+ int d;
+ bool stop=false;
+ void ready(Job& j){
+    if(omp_get_num_threads()==1){complete(d,j);if(j.loan&&!--users[j.loan])available.push_back(j.loan);return;}
+    {lock_guard lk(mu);jobs.push_front(&j);}
+    cv.notify_one();
+ }
+ W* take(){
+    unique_lock lk(mu);
+    cv.wait(lk,[&]{return !available.empty();});
+    auto p=available.back();available.pop_back();return p;
+ }
+ void worker(){
+    unique_lock lk(mu);
+    while(true){
+       cv.wait(lk,[&]{return stop||!jobs.empty();});
+       if(jobs.empty())return;
+       Job& j=*jobs.front();jobs.pop_front();
+       lk.unlock();complete(d,j);lk.lock();
+       if(j.loan&&!--users[j.loan]){available.push_back(j.loan);cv.notify_all();}
+    }
+ }
+} tasks;
+#define GPU_HEADER
+#include "gpu.cu"
+namespace offload{
+using gpu::MAXPAGES;using gpu::LINES;
+U line=LINES,maxLines=0,maxNew=0,flushed=0,retries=0;
+W *host,*spare;
+U serial=MAXPAGES,load=0,hits=0,splits=0,submits=0,fallback=0,io=0,ops=0;
+double packing=0,device=0,readback=0;
+void init(){host=gpu::init();spare=gpu::other();tasks.available={spare,gpu::extra(),gpu::extra()};spare=nullptr;}
+struct Spill{};
+using Jobs=vector<Job*>;
+struct Pending{Jobs jobs;int lo,hi,n,old;};
+Pending last;
+U resubmits=0;
+// Validation: TEST_RESIDUAL_LIMIT forces the oversized-output retry path.
+const W testLimit=getenv("TEST_RESIDUAL_LIMIT")?strtoul(getenv("TEST_RESIDUAL_LIMIT"),nullptr,10):0;
+U collect(bool* divide=nullptr){
+ if(last.jobs.empty())return 0;
+ auto [jobs,lo,hi,n,old]=move(last);
+ last.jobs.clear();
+ double t=omp_get_wtime();
+ int size=gpu::done(spare);
+ double t1=omp_get_wtime();device+=t1-t;
+ if(size<0 || (divide && testLimit && spare[1]>testLimit)){
+   if(divide){
+     *divide=true;
+     cerr<<"retry output n="<<n<<" old="<<old<<" residuals="<<spare[1]<<" words="<<spare[0]<<"\n";
+     return 0;
+   }
+   cerr<<"GPU output fallback n="<<n<<" rows="<<lo<<".."<<hi<<" old="<<old<<" residuals="<<spare[1]<<" words="<<spare[0]<<"\n";
+   U sum=0;fallback++;
+   for(auto p:jobs){
+     prepare(*p);
+     for(int i=lo;i<hi;i+=TILE)sum+=run({p,i,min(hi,i+TILE),0});
+     if(hi==p->n)tasks.ready(*p);
+   }
+   return sum;
+ }
+ io+=size;
+ int m=n*jobs.size();
+ if(spare[5+3*m+old]!=W(old)){cerr<<"diag mismatch old "<<old<<" got "<<spare[5+3*m+old]<<endl;abort();}
+ U cnt=0;
+ jobs[0]->work+=spare[2+3*m+old]+(U(spare[3+3*m+old])<<32);
+ ops+=spare[4+3*m+old];
+ int header=6+3*m+old;
+ W* dst=spare+header;
+ bool loan=hi==jobs[0]->n;
+ if(loan)tasks.borrow(spare,jobs.size());
+ else{
+    assert(jobs.size()==1);
+    auto& buf=jobs[0]->buffers;
+    buf.emplace_back(new W[size-header]);
+    dst=buf.back().get();
+    memcpy(dst,spare+header,(size-header)*4);
+ }
+ int z=0,a=0;
+ for(auto p:jobs){
+    auto& j=*p;
+    for(int i=0;i<j.old;i++)cnt+=U(j.dst->weight[i])*spare[2+3*m+z++];
+    if(loan)j.loan=spare;
+    for(int i=lo;i<hi;i++){
+       auto hdr=spare+2+3*(a+i-lo);
+       j.packed[i]={dst+(hdr[0]-header),int(hdr[1]),int(hdr[2])};
+    }
+    a+=n;
+    if(loan)tasks.ready(j);
+ }
+ if(loan)spare=nullptr;
+ readback+=omp_get_wtime()-t1;return cnt;
+}
+static vector<gpu::Load> loads;
+static vector<gpu::Join> joins;
+// Cache whole columns, including an index from row to page interval.
+// A column can be reused after rows expire: the opposite head needed
+// to read such a row no longer exists. A reload skips expired storage.
+struct Builder{
+ int pos=0;
+ U begin=serial,beginLine=line,minSerial=serial,minLine=line;
+ int margin,header;
+ U* el;
+ void flush(){
+   if(loads.empty())throw Spill();
+   int nd=loads.size();
+   memcpy(host+reserve(5*nd),loads.data(),nd*20);
+   *el+=collect();
+   gpu::upload(host,pos-5*nd,nd);
+   io+=pos;load+=nd;flushed++;
+   pos=header;loads.clear();
+ }
+ int lines(int n){
+   int r=line%LINES;
+   if(r+n>LINES){line+=LINES-r;r=0;}
+   line+=n;return r;
+ }
+ int reserve(int n){
+   if(n>=gpu::CAP-pos)throw Spill();
+   int at=pos;pos+=n;return at;
+ }
+ bool cached(Ticket& t){
+   if(t.serial+MAXPAGES>=begin+margin/3 && t.line+LINES>=beginLine+margin){
+     minSerial=min(minSerial,t.serial);minLine=min(minLine,t.line);
+     hits+=(t.end-t.start+MAXPAGES)%MAXPAGES;return true;
+   }
+   return false;
+ }
+ int slots(int n){
+   if(serial+n>minSerial+MAXPAGES||line>minLine+LINES)throw Spill();
+   int at=serial%MAXPAGES;serial+=n;return at;
+ }
+ void append(int i,Ptr p,int words,int table,bool old){
+   if(!words)return;
+   if(pos+words+5*loads.size()+5*(words/4)+64>=gpu::CAP)flush();
+   int at=reserve(words);
+   memcpy(host+at,p,words*4);
+   auto end=p+words;
+   while(p<end){
+     int l=len(*p)+1+T;
+     int k=i<<16|((*p&mask)>>8);
+     if(old)k|=(*p>>sh)<<8;
+     bool diag=old&&p+l==end;
+     int a=diag?0:id(p[1])/32,b=diag?7:id(p[l-3])/32;
+     int z=lines(b-a+1);
+     loads.push_back({at,slots(1),k,table,z-a});
+     p+=l;at+=l;
+   }
+ }
+ Ticket column(Column& c,int q){
+   auto& t=c.ticket;
+   if(!cached(t)){
+     int n=c.off.size();
+     t.serial=serial;t.line=line;
+     t.table=lines((n*2+31)/32);
+     t.start=serial%MAXPAGES;
+     if(pos+5*loads.size()+64>=gpu::CAP)flush();
+     loads.push_back({-1,t.table,n,-1,0});
+     for(int i=0;i<n;i++){
+       auto a=c.off[i];if(a.life>=q){
+          append(i,a.p,a.words,t.table,false);
+          t.width=max(t.width,int((loads.back().key&255)*256+id(a.p[a.words-3])+1));
+       }
+     }
+     t.end=serial%MAXPAGES;
+   }
+   return t;
+ }
+ void link(int table,Ticket v,int base){
+   int count=(v.end-v.start+MAXPAGES)%MAXPAGES;
+   for(int i=0;i<count;i+=512)joins.push_back({table,v.start+i,v.start+min(i+512,count),base});
+ }
+ void old(Space& space,int h,int at){
+   auto& groups=space.groups;
+   int start=groups.empty()?0:groups.back().end;
+   if(space.size()>start)groups.push_back({start,space.size(),{}});
+   for(auto& g:groups){
+     auto& t=g.ticket;
+     if(!cached(t)){
+       t.serial=serial;t.line=line;t.start=serial%MAXPAGES;
+       for(int i=g.start;i<g.end;i++){
+          auto& r=space.R[i];append(i,r.data(),r.size(),-1-h,true);
+       }
+       t.end=serial%MAXPAGES;
+     }
+     link(-1-h,t,at);
+   }
+ }
+};
+void send(const Jobs& jobs,int start,int end,U& el,bool retry=false){
+ auto& top=*jobs[0];
+ int n=((min(top.n,L*end)-L*start+31)/32)*32;
+ int old=0,headers=0;
+ U estimate=0,area=0;
+ for(auto j:jobs){
+    old+=j->old;headers+=j->m+1;estimate+=j->estimate;
+    area+=U(n)*j->width;
+    if(area>=INT_MAX)throw Spill();
+ }
+ if(n*jobs.size()>16384 || U(n)*old>gpu::CAP*15/32 || old>=65536)throw Spill();
+ double t=omp_get_wtime();
+ vector<gpu::Stripe> list;
+ loads.clear();joins.clear();
+ Builder b;
+ b.margin=retry?LINES:estimate>=5000000000ull?15<<20:estimate>=500000000?4<<20:1<<20;
+ b.el=&el;b.header=headers;
+ b.reserve(headers);
+ int offset=0,map=0,cnt=0;
+ gpu::Layout shape{};
+ for(auto ptr:jobs){
+   auto& j=*ptr;
+   auto& h=shape.info[cnt++];
+   h.first=list.size();h.old=j.old;h.start=offset;h.letter=j.a;
+   for(int k=0;k<j.old;k+=L)list.push_back({offset+k,min(L,j.old-k),0});
+   h.direct=list.size();
+   for(auto& v:j.stripes)list.push_back({v.lo,v.hi-v.lo,0});
+   h.end=list.size();
+   if(list.size()>gpu::MAXS)throw Spill();
+   for(int k=0;k<=j.m;k++)host[map+k]=j.first[k]+h.direct;
+   int width[M];
+   copy_n(j.dst->maxcol,j.m+1,width);
+   b.old(*j.dst,offset,map);
+   for(auto [u,v,k,q]:j.refs){
+     auto x=b.column(*u,q),y=b.column(*v,q);
+     if(k)width[k]=max(width[k],y.width);
+     b.link(x.table,y,k?host[map+k]:h.first);
+   }
+   for(int k=0;k<=j.m;k++){
+      for(int u=0;u<j.off[k+1]-j.off[k];u+=L)
+        list[host[map+k]+u/L].width=min(L,width[k]-u);
+   }
+   offset+=j.old;map+=j.m+1;
+ }
+ if(line>b.minLine+LINES)throw Spill();
+ maxLines=max(maxLines,line-b.minLine);maxNew=max(maxNew,line-b.beginLine);
+ if(b.pos+5*loads.size()+4*joins.size()+16>=gpu::CAP)b.flush();
+ int nd=loads.size(),nj=joins.size();
+ if(!nj)throw Spill();
+ b.pos=(b.pos+3)&~3;
+ int nw=b.pos;
+ if(nd)memcpy(host+b.reserve(5*nd),loads.data(),nd*20);
+ memcpy(host+b.reserve(4*nj),joins.data(),nj*16);
+ io+=b.pos;submits++;load+=nd;
+ packing+=omp_get_wtime()-t;
+ el+=collect();
+ double t1=omp_get_wtime();
+ gpu::submit(host,shape,n,old,nw,nd,nj,cnt,list.data(),list.size(),0,start,0);
+ if(!spare)spare=tasks.take();
+ swap(host,spare);
+ last={jobs,L*start,min(top.n,L*end),n,old};
+ device+=omp_get_wtime()-t1;
+}
+U solve(const Jobs& jobs,int i,int end){
+ U e=0,before=serial;
+ auto& j=*jobs[0];
+ try{
+   try{send(jobs,i,end,e);}
+   catch(Spill&){
+     if(serial==before||jobs.size()>1)throw;
+     serial+=MAXPAGES;line+=LINES;retries++;
+     send(jobs,i,end,e,true);
+   }
+   // A large job can fit the input cache yet exceed the residual buffer.
+   // Check it before staging another input, while its cache and both
+   // pinned buffers are still current. A failed result commits no rows,
+   // loans or counters. Only the last successful slice releases the job.
+   // Through 180 no output spilled. Above that, large single jobs
+   // on *either* parity need this check, even with fewer old pivots.
+   if((N>180 || testLimit) && jobs.size()==1 && end>i+1){
+      bool divide=false;
+      e+=collect(&divide);
+      if(divide){
+        ++resubmits;
+        int mid=(i+end)/2;
+        e+=solve(jobs,i,mid);
+        e+=solve(jobs,mid,end);
+      }
+   }
+ }catch(Spill&){
+   if(serial!=before){serial+=MAXPAGES;line+=LINES;}
+   if(jobs.size()>1){
+     for(auto p:jobs)e+=solve({p},i,end);
+   }else if(serial==before&&end>i+1){
+      int m=(end+i)/2;splits++;
+      e+=solve(jobs,i,m);e+=solve(jobs,m,end);
+   }else{
+      cerr<<"cache fallback m="<<j.m<<" a="<<j.a<<" n="<<j.n<<" old="<<j.old<<"\n";
+      fallback++;e+=collect();prepare(j);
+      for(int k=i*L;k<min(j.n,end*L);k+=TILE)e+=run({&j,k,min(j.n,k+TILE),0});
+      if(end*L>=j.n)tasks.ready(j);
+   }
+ }
+ return e;
+}
+U dispatch(const Jobs& q){
+ constexpr int fan=gpu::FAN;
+ U e=0;
+ for(int o=0;o<3;o++){
+   Jobs part;
+   int old=0,s=0;
+   auto flush=[&]{
+     if(part.empty())return;
+     e+=solve(part,0,(part[0]->n+L-1)/L);
+     old=s=0;part.clear();
+   };
+   for(auto p:q)if(!p->cpu&&p->o==o){
+     int n=(p->n+31)&~31,ns=p->stripes.size()+(p->old+255)/256;
+     if(part.size()>=fan||(1+part.size())*n>16384||s+ns>gpu::MAXS||old+p->old>=65536||
+        U(n)*(old+p->old)>gpu::CAP/4)flush();
+     part.push_back(p);old+=p->old;s+=ns;
+   }
+   flush();
+ }
+ return e;
+}
+void report(){
+ cerr<<"gpu jobs "<<submits<<" pack "<<packing<<" device "<<device<<" event "<<gpu::seconds<<" read "<<readback<<" words "<<io<<" expanded "<<load<<" hits "<<hits<<" joins "<<ops<<" fallback "<<fallback<<" splits "<<splits<<" flush "<<flushed<<" retry "<<retries<<" resubmits "<<resubmits<<" maxNew "<<maxNew<<" maxLive "<<maxLines<<"\n";
+}
+}
+double tprep=0,tfinish=0,trun=0;
+U sumold=0;
+void update(int d){
+  double t0=omp_get_wtime();
+  Job jobs[3][M];
+  vector<Job*> Q; gather(d,jobs,Q);
+  for(int o=0;o<3;o++){
+    auto& srcrow=src[d][o];
+    srcrow.n=B[d][o].size();
+    limits[o]=Source::limits(B[d][o].R,srcrow.n);
+  }
+  tasks.d=d;tasks.stop=false;
+  for(auto j:Q){
+     if(j->cpu)tasks.jobs.push_back(j);
+     else j->packed.resize(j->n);
+  }
+  double t1=omp_get_wtime();tprep+=t1-t0;
+  double t2;
+  U el=0;
+  #pragma omp parallel if(Q.size()>4)
+  {
+    if(!omp_get_thread_num()){
+      el+=offload::dispatch(Q);
+      el+=offload::collect();
+      {lock_guard lk(tasks.mu);tasks.stop=true;}
+      tasks.cv.notify_all();
+      t2=omp_get_wtime();
+      if(omp_get_num_threads()==1)tasks.worker();
+    }else tasks.worker();
+  }
+  trun+=t2-t1;tfinish+=omp_get_wtime()-t2;
+  for(auto j:Q){
+    work+=j->work;elim+=j->elim;el+=j->oldwork;
+    for(auto& p:j->pages)scan+=p.ops.size();
+  }
+  sumold+=el;elim+=el;
   for(auto j:Q)for(int h=1;h<=j->a;h++)if(!j->slabs[h].empty())
       src[d][j->o].y[h].slabs.push_back(move(j->slabs[h]));
 }
+#else
+double tprep=0,tfinish=0,trun=0;
+U sumold=0;
+void update(int d){
+  double t0=omp_get_wtime();
+  Job jobs[3][M];
+  vector<Job*> Q; gather(d,jobs,Q);
+  for(int o=0;o<3;o++){
+    auto& srcrow=src[d][o];
+    srcrow.n=B[d][o].size();
+    limits[o]=Source::limits(B[d][o].R,srcrow.n);
+  }
+  vector<Batch> tasks;
+  for(auto j:Q)for(int i=0;i<j->n;i+=TILE){
+    auto &pg=j->pages[i/L];
+    if(pg.cost)tasks.push_back({j,i,min(i+TILE,j->n),pg.cost});
+  }
+  sort(tasks.begin(),tasks.end(),[](auto x,auto y){return x.cost>y.cost;});
+  double t1=omp_get_wtime();tprep+=t1-t0;
+  U el=0;
+  #pragma omp parallel for schedule(dynamic,1) reduction(+:el) if(tasks.size()>12)
+  for(int k=0;k<(int)tasks.size();k++)el+=run(tasks[k]);
+  double t2=omp_get_wtime();trun+=t2-t1;
+  #pragma omp parallel for schedule(dynamic,1) if(Q.size()>8)
+  for(int k=0;k<(int)Q.size();k++)complete(d,*Q[k]);
+  tfinish+=omp_get_wtime()-t2;
+  for(auto j:Q){
+    work+=j->work;elim+=j->elim;
+    for(auto& p:j->pages)scan+=p.ops.size();
+  }
+  sumold+=el;elim+=el;
+  for(auto j:Q)for(int h=1;h<=j->a;h++)if(!j->slabs[h].empty())
+      src[d][j->o].y[h].slabs.push_back(move(j->slabs[h]));
+}
+#endif
 void activate(int d){
   #pragma omp parallel for schedule(dynamic,1) if(d>12)
   for(int o=0;o<3;o++){
