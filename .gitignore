@@ -1,6 +1,4 @@
-_site/
 __pycache__/
-*.pyc
+code/cache/
 lean/.lake/
-lean/numerics/fold
-code/results/
+*.pdf

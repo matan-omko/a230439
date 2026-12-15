@@ -19,15 +19,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build site
-        run: python3 docs/build.py
+      - name: Test exact values F(1..60) against data/values.csv
+        run: python3 code/a230439.py 60 | diff - <(head -61 data/values.csv)
+      - name: Install Typst, ReportLab, pandoc
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq python3-reportlab pandoc fonts-dejavu-core
+          curl -sSL https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz | sudo tar -xJ --strip-components=1 -C /usr/local/bin typst-x86_64-unknown-linux-musl/typst
+      - name: Build PDF and page
+        run: |
+          mkdir _site
+          (cd paper && python3 diagram.py && typst compile proof.typ ../_site/IndexOne-proof.pdf)
+          cp data/values.csv _site/
+          { cat README.md
+            printf '\n## Values\n\nExact $F(n)$ ([values.csv](values.csv)).\n\n| $n$ | $F(n)$ |\n|--:|--:|\n'
+            tail -n +2 data/values.csv | sed 's/^\([0-9]*\),\([0-9]*\)$/| \1 | \2 |/'
+          } | pandoc -f markdown -s --mathml --metadata pagetitle="A230439: index-one pairs of compositions" -o _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/_site
+          path: _site
 
   deploy:
     needs: build

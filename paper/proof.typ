@@ -162,7 +162,7 @@ The identity $1-S=L T$, where $L=(1-z)/(1-a z) + d z$, gives $U=S U + L J$. Decr
 #pagebreak()
 #section[05   /   NUMERICAL BOUNDS][Locating the growth constant]
 
-The asymptotic theorem only needs the lower certificate from page 3. Two separate computations give more precise bounds. This page describes the additional numerical evidence and its error bounds. The programs and their recorded outputs are in the `numerics` directory.
+The asymptotic theorem only needs the lower certificate from page 3. Two separate computations give more precise bounds. This page describes the additional numerical evidence and its error bounds. The programs are in the `lean/numerics` directory of the repository.
 
 == An elementary two-sided check
 
@@ -211,5 +211,5 @@ All unqualified names in the table belong to the `Seaweed` namespace. The formal
 $ c = rho dot (2 E(rho)^2)/(sum_(k>=0) k M_k rho^k) = rho dot (2 E(rho)^2)/(rho M'(rho)) = (2 E(rho)^2)/(M'(rho)). $
 
 #callout[
-  *Audit.* A clean compilation of the sources and the axiom reports for the main result and the pole theorem are included in `verification.txt`. Both use only `propext`, `Classical.choice` and `Quot.sound`. The 925 finite witnesses are checked with `decide +kernel`. Neither the numerical refinements nor the supplied data are premises of the proof.
+  *Audit.* After `lake build`, the command `lake env lean Audit.lean` prints the axiom reports for the main result and the pole theorem. Both use only `propext`, `Classical.choice` and `Quot.sound`. The 925 finite witnesses are checked with `decide +kernel`. Neither the numerical refinements nor the supplied data are premises of the proof.
 ]

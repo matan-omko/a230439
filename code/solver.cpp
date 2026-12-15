@@ -440,8 +440,10 @@ int main(int argc,char**argv){
   epoch=omp_get_wtime();
   cerr<<"CPU count "<<omp_get_num_procs()<<endl;
   if(argc<2||(N=atoi(argv[1]))<1||N>200){
-    cerr<<"Usage: solver N [verbose], 1 <= N <= 200\n";return 1;
+    cerr<<"Usage: solver N [verbose|endpoint], 1 <= N <= 200\n";return 1;
   }
+  // endpoint: count gap words from row A to a cut instead (renewal tables).
+  const bool endpoint=argc>2&&string(argv[2])=="endpoint", verbose=argc>2&&!endpoint;
   const char* filter=getenv("PARITY");
   int parity=-1;
   if(filter){
@@ -449,18 +451,34 @@ int main(int argc,char**argv){
     parity=atoi(filter);
   }
   cerr<<"prime "<<P<<" parity "<<parity<<" threads "<<omp_get_max_threads()<<"\n";
-  // Row zero of each nonempty space sums all words of its type.
-  // Start with 0+2 odd parts (symmetrized) and 1+1 (half weight).
-
-  for(int d=0;d<=N;d++)for(int o=0;o<=min(2,d);o++){
-    V z;if(!o)z.push_back({0,1});
-    for(int x=1;x<=d;x++)if(o>=x%2&&B[d-x][o-x%2].size())z.push_back({x<<sh,1});
-    B[d][o].insert(move(z));
-  }
-  for(int a:{0,1})if(B[N][2-a].size() && (parity<0||a==parity)){
-    Row y=B[N][2-a].R[0];
-    if(a==1)for(size_t k=1;k<y.size();k+=2)y[k]=(P+1)/2;
-    E[N][a].push_back(move(y));
+  if(endpoint){
+    // Unrestricted words starting in A and ending in a cut. E + transpose
+    // doubles the count. With U = even*, V = even* (1), the seeds are
+    // U x (1)V and V x (1)U; B[d][0] row 1 is the literal empty word.
+    for(int d=0;d<=N;d++){
+      V even={{0,1}},end;
+      if(d>=1)end.push_back({(1<<sh)|(d>=3?1:0),1});
+      for(int x=2;x<=d;x+=2){
+        even.push_back({x<<sh,1});
+        if(x<d)end.push_back({x<<sh,1});
+      }
+      B[d][0].insert(move(even)); if(d>=2)B[d][0].insert(V{{0,1}});
+      if(!end.empty())B[d][1].insert(move(end));
+    }
+    for(int o:{0,1})if(o||N>1){Row y;pack(y,V{{1<<sh,1}});E[N][o].push_back(move(y));}
+  }else{
+    // Row zero of each nonempty space sums all words of its type.
+    // Start with 0+2 odd parts (symmetrized) and 1+1 (half weight).
+    for(int d=0;d<=N;d++)for(int o=0;o<=min(2,d);o++){
+      V z;if(!o)z.push_back({0,1});
+      for(int x=1;x<=d;x++)if(o>=x%2&&B[d-x][o-x%2].size())z.push_back({x<<sh,1});
+      B[d][o].insert(move(z));
+    }
+    for(int a:{0,1})if(B[N][2-a].size() && (parity<0||a==parity)){
+      Row y=B[N][2-a].R[0];
+      if(a==1)for(size_t k=1;k<y.size();k+=2)y[k]=(P+1)/2;
+      E[N][a].push_back(move(y));
+    }
   }
   for(int d=N;d>=1;--d){
     if(d<N)update(d);
@@ -468,8 +486,8 @@ int main(int argc,char**argv){
     // Every reduction subtracted the same amount from the two sums.
     int ans=0;
     for(int i=0;i<(int)E[d][1].size();++i)ans=add(ans,mul(one(d,B[d][1].R[i]),one(d,E[d][1][i])));
-    cout<<N-d+1<<" "<<add(ans,ans)<<"\n";
-    activate(d); if(argc>2)cerr<<"d="<<d<<" ",report(N);
+    cout<<N-d+1<<" "<<(endpoint?ans:add(ans,ans))<<"\n";
+    activate(d); if(verbose)cerr<<"d="<<d<<" ",report(N);
   }
   cerr<<"prep "<<tprep<<" run "<<trun<<" finish "<<tfinish<<" old "<<sumold<<" new "<<elim-sumold<<"\n";
   report(N);

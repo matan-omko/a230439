@@ -1,12 +1,12 @@
 # Index-one pairs of compositions
 
-The theorem proves a pure exponential asymptotic with an exponentially small relative error. Read [the proof](IndexOne-proof.pdf) for the generating function and the combinatorial argument.
+The theorem proves a pure exponential asymptotic with an exponentially small relative error. Read [the proof](https://matan-omko.github.io/a230439/IndexOne-proof.pdf) for the generating function and the combinatorial argument.
 
 The Lean project uses **Lean 4.19.0** and **Mathlib v4.19.0**. All proofs, including the finite witness check, are included. The input to the counting theorem consists of two arbitrary cut sets and the single-orbit condition on the product of their block reversals.
 
 ## Verify
 
-With Git and the Lean toolchain manager Elan installed, run the following from the unpacked directory containing `lakefile.toml`. The first run needs network access for dependencies.
+With Git and the Lean toolchain manager Elan installed, run the following in this directory. The first run needs network access for dependencies.
 
 ```sh
 lake update
@@ -17,7 +17,7 @@ lake env lean Audit.lean
 
 The finite certificate in `IndexOne/Kernel.lean` can take a few minutes to check. The audit prints the input definition, the root equation, the prefactor and the theorem statements, followed by the axioms they depend on. The expected axiom set is `[propext, Classical.choice, Quot.sound]`. There are no placeholders, custom axioms or native evaluation shortcuts.
 
-For an optional fresh, sequential check using a temporary output directory, run `lake env bash replay.sh`. The file [verification.txt](verification.txt) contains the captured output from a clean sequential check. A Lake build and a separate audit using the same Mathlib release gave the same theorem and axiom reports. No compiled proof artifacts or third-party dependencies are bundled.
+No compiled proof artifacts or third-party dependencies are bundled.
 
 ## The result
 
@@ -63,16 +63,9 @@ The refined bounds do not enter the Lean proof. The method and its rigorous trea
 
 ```sh
 cd numerics
-python3 sanity.py
 python3 coarse.py
-python3 crosscheck.py
-g++ -O3 -std=c++17 Fold.cpp -o fold
-./fold
+g++ -O3 -std=c++17 Fold.cpp -o fold && ./fold
 ```
 
-- `sanity.py` checks all ordered pairs through size 10 and the renewal counts against the supplied first 16 values.
-- `coarse.py` independently proves $1.74<\lambda<1.76$ by prefix and suffix enumeration with exact rational bounds.
-- `crosscheck.py` compares the first 40 coefficients of $M$ from two different constructions.
-- `Fold.cpp` checks the eight-decimal enclosure. Its output is in `Fold.log`.
-
-The proof note can be regenerated with Typst 0.15 using `typst compile note/proof.typ IndexOne-proof.pdf`. The included vector diagram can be rebuilt from within `note` using Python and ReportLab with `python3 diagram.py`.
+- `coarse.py` independently proves $1.74<\lambda<1.76$ by prefix and suffix enumeration with exact rational bounds (about 25 s).
+- `Fold.cpp` checks the eight-decimal enclosure (about 25 s, 0.7 GB).
