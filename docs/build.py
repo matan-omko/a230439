@@ -150,7 +150,7 @@ def index_html(values):
 <p class="author">Matan Sokolovsky</p>
 <p class="links"><a href="{PROOF_PDF.name}">Proof (PDF)</a> &middot; {link("paper/proof.typ", "Typst source")}
 &middot; {link("lean/README.md", "Lean formalization")} &middot; <a href="table.html">Values</a>
-&middot; <a href="https://oeis.org/A230439">OEIS A230439</a></p>
+&middot; {link("code/README.md", "Code")} &middot; <a href="https://oeis.org/A230439">OEIS A230439</a></p>
 
 <p class="lede">Let \\(F(n)\\) count the ordered pairs \\((a,b)\\) of compositions of \\(n\\) whose meander
 graph is a single path. The sequence begins {first}, &hellip;</p>
@@ -190,7 +190,7 @@ the standard axioms. See <a href="reproduce.html">verification</a>.</li>
 <li>The eight-decimal enclosure of \\(\\lambda\\) is a C++ computation with integer arithmetic, documented in
 {link("lean/numerics/Fold.md", "Fold.md")}.</li>
 <li>The <a href="table.html">values</a> of \\(F(n)\\) for \\(n\\le{nmax}\\) are separate computations and are not
-inputs to the proof.</li>
+inputs to the proof. The solver and the scripts that reconstruct them are in {link("code/README.md", "code/")}.</li>
 </ul>
 """, h1=False)
 
@@ -205,7 +205,11 @@ def table_html(values, nsmall):
     nmax = max(values)
     return page("table.html", "Values of F(n)", f"""
 <p>Exact values of \\(F(n)\\) for \\(1\\le n\\le {nmax}\\), from {link("data/values.csv", "data/values.csv")}.
-The values for \\(n\\le100\\) match the <a href="https://oeis.org/A230439/b230439.txt">OEIS b-file</a>.
+The values for \\(n\\le100\\) match the <a href="https://oeis.org/A230439/b230439.txt">OEIS b-file</a>,
+and those for \\(n\\le120\\) match an earlier independent computation. The values for \\(121\\le n\\le144\\) were
+computed by the solver in {link("code/README.md", "code/")}: residues modulo several 21- and 24-bit primes, combined by
+CRT through 140 and by the renewal-interval lift in {link("code/renewal.md", "code/renewal.md")} for 141 to 144, and
+cross-checked modulo an independent prime.
 The values for \\(n\\le9\\) were checked by brute-force enumeration of all pairs.
 The build also compares the first {nsmall} values with the independent small-case test
 {link("lean/numerics/sanity.txt", "sanity.txt")}. Larger values are numerical evidence and are not used by the proof.</p>
@@ -262,6 +266,16 @@ g++ -O3 -std=c++17 Fold.cpp -o fold
 <li><code>Fold.cpp</code> checks \\(1.748648520&lt;\\lambda&lt;1.7486485248\\); its output is in
 {link("lean/numerics/Fold.log", "Fold.log")}.</li>
 </ul>
+
+<h2>Values of F(n)</h2>
+<p>The table is computed outside the proof by the modular solver in {link("code/README.md", "code/")}. From
+<code>code/</code>, the exact values are rebuilt from the saved residues in under a second:</p>
+<pre>cd code
+python3 cert.py 140 crt 12
+python3 lift.py 144
+python3 verify.py 144</pre>
+<p>The <a href="{E_(REPO_ROOT_URL)}/tree/main/code">code README</a> describes the algorithm, how to recompute the residues,
+and measured costs.</p>
 
 <h2>The proof and this site</h2>
 <p>The proof can be regenerated with Typst 0.15 using <code>typst compile paper/proof.typ</code> (the figure

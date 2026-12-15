@@ -1,0 +1,9 @@
+build/
+__pycache__/
+crt/*.tmp
+crt/*.log
+crt/*.p0
+crt/*.p1
+crt/F*.txt
+crt/lift140.txt
+tables/M64.tsv

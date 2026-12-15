@@ -1,6 +1,6 @@
 # Index-one pairs of compositions
 
-**Matan Sokolovsky** · [Proof (PDF)](paper/IndexOne-proof.pdf) · [Typst source](paper/proof.typ) · [Lean formalization](lean/) · [Data](data/values.csv) · [Website](https://matan-omko.github.io/a230439/)
+**Matan Sokolovsky** · [Proof (PDF)](paper/IndexOne-proof.pdf) · [Typst source](paper/proof.typ) · [Lean formalization](lean/) · [Data](data/values.csv) · [Code](code/) · [Website](https://matan-omko.github.io/a230439/)
 
 Let $F(n)$ count the ordered pairs $(a,b)$ of compositions of $n$ whose meander graph is a single path. This is [OEIS A230439](https://oeis.org/A230439).
 
@@ -52,13 +52,17 @@ lake env lean Audit.lean
 
 ## Data
 
-[`data/values.csv`](data/values.csv) lists $F(n)$ for $1 \le n \le 120$ (columns `n,F`), for example
+[`data/values.csv`](data/values.csv) lists $F(n)$ for $1 \le n \le 144$ (columns `n,F`), for example
 
 $$
-F(120) = 1087144934382687364168875615144.
+F(144) = 726353514721986549082965012102784006.
 $$
 
-The values for $n \le 100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt). The values for $n \le 9$ were checked by brute-force enumeration of all pairs. The larger values are numerical evidence and are not inputs to the proof.
+The values for $n \le 100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt), and those for $n \le 120$ match an earlier independent computation. The values for $121 \le n \le 144$ were computed by the solver in [`code/`](code/): residues modulo several 21- and 24-bit primes, combined by CRT through 140 and by the renewal-interval lift in [`code/renewal.md`](code/renewal.md) for 141 to 144, and cross-checked modulo an independent prime. The values for $n \le 9$ were checked by brute-force enumeration of all pairs. All of these values are numerical results and are not inputs to the proof.
+
+## Code
+
+[`code/`](code/) contains the modular solver (C++17, OpenMP, AVX2), the saved residues and the Python scripts that reconstruct the exact table. Its [README](code/README.md) describes the algorithm, costs, and the status of the computation toward $n=200$.
 
 ## Reproduce the site
 
