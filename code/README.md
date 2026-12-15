@@ -1,12 +1,14 @@
 # Exact computation of F(n)
 
 ```sh
-python3 a230439.py N [--direct] > F.csv     # exact F(1..N), 1 <= N <= 200, CSV "n,F"
+python3 a230439.py N [--direct] [--gpu] > F.csv     # exact F(1..N), 1 <= N <= 200, CSV "n,F"
 ```
 
 Needs g++ (C++17, OpenMP), an AVX2 CPU and Python 3.8+. `solver.cpp` computes $F(1..N) \bmod p$ for one prime $p<2^{24}$ fixed at compile time and one parity of $n$ (env `PARITY=0|1`; the two halves need about half the memory each). `a230439.py` compiles it per prime, runs the passes it needs, and combines them exactly. Binaries, bound tables and residues are cached in `cache/` (gitignored); an interrupted run resumes at the last finished pass, and a pass at budget $N$ serves every smaller $N$. Delete `cache/` after editing the sources.
 
 Measured on a shared 24-core laptop, one prime and one parity: N = 150 takes about 2 min and 3 GB, N = 160 about 4 min and 5 GB. Work grows roughly like $N^{12}$; N = 200 is projected at 45 min and 30–35 GB per pass, about 9–11 h for the 12 passes. jemalloc is preloaded when installed.
+
+**GPU.** `--gpu` compiles `solver.cpp -DGPU` with the CUDA kernels in `gpu.cu` (CUDA 13.1, `nvcc -arch=native`; about 6 GB of VRAM). Jobs above $1.2\cdot10^7$ updates go to the GPU (outer products, old-pivot triangular solve, output compression, with a 4 GiB cache of expanded pages across layers); the CPU builds the work lists, runs the small jobs and inserts new pivots, so it still needs a few free cores. Residues are identical, so CPU and GPU passes share `cache/`. On an RTX 5070 Ti Laptop GPU with 12 threads, an N = 150 pass took 67 s against 245 s for the CPU solver in a matched comparison; N = 200 is projected at about 5 h for all passes when CPUs are free.
 
 ## Exact reconstruction
 

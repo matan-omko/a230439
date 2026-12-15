@@ -1,15 +1,16 @@
 """Exact F(1..N) for OEIS A230439, 1 <= N <= 200, printed as CSV "n,F" to stdout.
 
-    python3 a230439.py N [--direct]
+    python3 a230439.py N [--direct] [--gpu]
 
 Each pass runs solver.cpp for one 24-bit prime and one parity of n; the residues are
 combined by CRT. With n <= 144 (or --direct) the result is the unique solution below an
 upper bound on F. Beyond the table, F(1..144) from data/values.csv seed the renewal
 interval of README.md, which needs fewer primes (6 instead of 9 at N = 200). Binaries,
 tables and residues are cached in code/cache/, so an interrupted run resumes by pass.
+--gpu builds solver.cpp with the CUDA kernels of gpu.cu (needs nvcc) for the large jobs.
 OMP_NUM_THREADS sets the threads; jemalloc is preloaded when installed.
 """
-import csv, os, subprocess, sys
+import csv, os, shutil, subprocess, sys
 from collections import defaultdict
 from math import isqrt, prod
 from pathlib import Path
@@ -19,6 +20,7 @@ CACHE = HERE / 'cache'
 SEED = HERE.parent / 'data' / 'values.csv'
 L, K = 22, 64      # bound window; exact M_i for i <= K from endpoint counts
 JEMALLOC = '/usr/lib/x86_64-linux-gnu/libjemalloc.so.2'
+GPU = '--gpu' in sys.argv
 
 
 def log(*a):
@@ -35,13 +37,23 @@ def primes(k):
     return out
 
 
-def build(name, src, *flags):
+def build(name, srcs, *flags, cc=('g++', '-march=native')):
     exe = CACHE / name
-    if not exe.exists() or exe.stat().st_mtime < (HERE / src).stat().st_mtime:
+    if not exe.exists() or exe.stat().st_mtime < max((HERE / s).stat().st_mtime for s in srcs):
         log('compiling', name)
-        subprocess.run(['g++', '-O3', '-std=c++17', '-march=native', *flags, str(HERE / src),
-                        '-o', str(exe)], check=True)
+        subprocess.run([*cc, '-O3', '-std=c++17', *flags, str(HERE / srcs[0]), '-o', str(exe)],
+                       check=True)
     return exe
+
+
+def solver(p):
+    if not GPU:
+        return build(f'solver-{p}', ['solver.cpp'], '-fopenmp', f'-DPRIME={p}')
+    nvcc = shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'
+    lib = Path(nvcc).resolve().parent.parent / 'lib64'
+    obj = build(f'gpu-{p}.o', ['gpu.cu'], '-c', f'-DPRIME={p}', cc=(nvcc, '-arch=native'))
+    return build(f'solver-gpu-{p}', ['solver.cpp', 'gpu.cu'], '-fopenmp', f'-DPRIME={p}', '-DGPU',
+                 str(obj), f'-L{lib}', f'-Wl,-rpath,{lib}', '-lcudart')
 
 
 def run(name, cmd, n, env=None):
@@ -61,10 +73,12 @@ def run(name, cmd, n, env=None):
 
 def residues(N, p):
     """F(1..N) mod p; both parities as separate passes (half the memory each)."""
-    exe = build(f'solver-{p}', 'solver.cpp', '-fopenmp', f'-DPRIME={p}')
+    exe = solver(p)
     env = dict(os.environ)
     if os.path.exists(JEMALLOC) and 'LD_PRELOAD' not in env:
         env.update(LD_PRELOAD=JEMALLOC, MALLOC_CONF='dirty_decay_ms:300,muzzy_decay_ms:0')
+    if GPU:  # the host thread driving the GPU should not compete with spinning workers
+        env.setdefault('OMP_WAIT_POLICY', 'PASSIVE')
     r = [0] * (N + 1)
     for a in (0, 1):
         # A pass at budget N' >= N gives the same residues for n <= N.
@@ -117,7 +131,7 @@ def conv(a, b, n):
 
 def renewal_tables():
     """Integer upper bounds G, E, M on joint-free pieces (index = gap count), with exact M_1..M_K."""
-    exe = build('bounds', 'bounds.cpp')
+    exe = build('bounds', ['bounds.cpp'])
     g = [r[0] for r in run(f'g{L}', [str(exe), str(L), '200', 'g'], 200)[1:]]
     em = run(f'em{L}', [str(exe), str(L), '200', 'em'], 200)[1:]
     e, m = [r[0] // 2 for r in em], [r[1] // 2 for r in em]
@@ -125,7 +139,7 @@ def renewal_tables():
     # Endpoint counts D_k (words from A to any cut) satisfy D = M + M*D.
     ps, d, q = primes(3), [0] * (K + 1), 1
     for p in ps:
-        exe = build(f'solver-{p}', 'solver.cpp', '-fopenmp', f'-DPRIME={p}')
+        exe = solver(p)
         z, u = run(f'end{K + 1}.{p}', [str(exe), str(K + 1), 'endpoint'], K + 1), pow(q, -1, p)
         for k in range(1, K + 1):
             d[k] += q * ((z[k + 1][0] - d[k]) * u % p)
@@ -184,7 +198,7 @@ def renewal(N, seed):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != '--direct']
+    args = [a for a in sys.argv[1:] if a not in ('--direct', '--gpu')]
     if len(args) != 1 or not args[0].isdigit() or not 1 <= int(args[0]) <= 200:
         sys.exit(__doc__)
     N = int(args[0])

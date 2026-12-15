@@ -33,7 +33,7 @@ cd paper && python3 diagram.py && typst compile proof.typ IndexOne-proof.pdf
 cd lean && lake exe cache get && lake build && lake env lean Audit.lean
 ```
 
-**Exact values** (g++ with OpenMP, AVX2 CPU, Python 3). Prints CSV `n,F` for $1\le N\le200$; see [`code/README.md`](https://github.com/matan-omko/a230439/blob/main/code/README.md) for the method and costs.
+**Exact values** (g++ with OpenMP, AVX2 CPU, Python 3; `--gpu` adds a CUDA path). Prints CSV `n,F` for $1\le N\le200$; see [`code/README.md`](https://github.com/matan-omko/a230439/blob/main/code/README.md) for the method and costs.
 
 ```sh
 python3 code/a230439.py 100 > F100.csv
