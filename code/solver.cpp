@@ -27,210 +27,281 @@ int inv(int a){int v=1;for(int x=P-2;x;x>>=1,a=mul(a,a))if(x&1)v=mul(a,v);return
 // or odd count. Suffix spaces only grow until their layer is reached.
 struct Item{int k,v;};
 using V=vector<Item>;
+#include <immintrin.h>
+// Each page encodes up to 256 nonzeros of one letter, aligned on 256 ids.
+// First word = aligned key + (count-1), then (low 8 bits of id, residue).
+using W=uint32_t;
+using Row=vector<W>;
+using Ptr=const W*;
+constexpr int L=256;
+inline int len(W h){return (h&255)+1;}
+inline int base(W h){return h&~255u;}
+inline int id(W x){return x>>24;}
+inline int val(W x){return x&0xffffff;}
+inline Ptr nextp(Ptr p){return p+len(*p)+1;}
+void pack(Row& r,const V& v,int head=0){
+  int last=-1,at=0;
+  for(auto [k,c]:v){
+    int b=base(k);
+    if(b!=last){
+      last=b;at=r.size();r.push_back((head<<sh)|b);
+    }else ++r[at];
+    r.push_back((W(k)<<24)|c);
+  }
+}
 struct Space{
- vector<V> R;
- unordered_map<int,int> pivot;
- int size() const {return (int)R.size();}
- void insert(V&& a){
-    if(size()>mask)abort();
-    if(!pivot.emplace(a.back().k,size()).second)abort();
-    a.shrink_to_fit(); R.push_back(move(a));
+ vector<Row> R;
+ vector<int> pivot;
+ int size()const{return R.size();}
+ void insert(V&& v){
+   if(size()>mask)abort();
+   pivot.push_back(v.back().k);
+   Row r; r.reserve(v.size()+8);pack(r,v);r.shrink_to_fit();
+   R.push_back(move(r));
  }
 } B[M][3];
-vector<V> E[M][3]; // first coordinate = smaller (dropped) side tail
-struct Outer{
-  const Item *u,*ue,*v,*ve;
-  int b;
+
+// Group storage by last possible use. A slice with head h cannot
+// participate after q=h, nor after q=max head of the opposite row.
+// A pair looked up in gather has both lifetimes >= q by construction.
+struct Slice{Ptr p;int words;};
+struct Column{
+ Row data;
+ vector<Slice> off;
+ void clear(){Row().swap(data);vector<Slice>().swap(off);}
 };
-// For each output odd count o and each surviving first letter a,
-// entries are outer products of two blocks. b is the second part
-// generated in this reduction, or 0 when only one part is generated.
+struct Source{
+ Column x[M],y[M];
+ int n=0;
+ void load(Column *cols,vector<Row>& v,const vector<int>& limit){
+   size_t cnt[M]={};bool seen[M]={};
+   for(int i=0;i<n;i++)if(limit[i]){
+     auto& r=v[i];
+     for(size_t k=0;k<r.size();k+=len(r[k])+1){
+       int h=r[k]>>sh;
+       seen[h]=true;
+       cnt[min(h,limit[i])]+=len(r[k])+1;
+     }
+   }
+   for(int h=1;h<M;h++){
+     if(cnt[h])cols[h].data.reserve(cnt[h]);
+     if(seen[h])cols[h].off.resize(n);
+   }
+   for(int i=0;i<n;i++){
+     auto& r=v[i];
+     if(limit[i])for(size_t k=0;k<r.size();){
+       int h=r[k]>>sh;
+       size_t a=k;
+       do{k+=len(r[k])+1;}while(k<r.size()&&int(r[k]>>sh)==h);
+       if(!h)continue;
+       auto& z=cols[min(h,limit[i])].data;
+       cols[h].off[i]={z.data()+z.size(),int(k-a)};
+       z.insert(z.end(),r.begin()+a,r.begin()+k);
+     }
+     Row().swap(r);
+   }
+ }
+ static vector<int> limits(const vector<Row>& v,int n){
+   vector<int> ans(n);
+   for(int i=0;i<n;i++){
+      auto& r=v[i];
+      for(size_t k=0;k<r.size();k+=len(r[k])+1)ans[i]=r[k]>>sh;
+   }
+   return ans;
+ }
+} src[M][3];
+vector<Row> E[M][3];
+// u is one page. [v,ve) is the entire opposite head slice.
+// Every pair of coefficients is visited exactly once. Grouping by
+// u page prevents tasks from scanning unrelated row ranges.
+struct Outer{Ptr u,v,ve;int b;};
+struct Part{Ptr p;int k,h;};
+struct Stripe{
+  int lo,hi;
+  vector<Part> lower;
+};
 struct Job{
-  vector<Outer> ops;
-  U work=0,elim=0;
-  int a,o;
+  int a,o,old,n,width,off[M+2];
+  Space *dst;
   vector<V> out,rem;
-  int old,n,width,off[M+2];
-  Space* dst;
-  vector<int> piv;
-  int tile; bool periodic;
+  vector<int> piv,nnz;
+  vector<Stripe> stripes;
+  vector<Ptr> diag;
+  struct Page{vector<Outer> ops;U cost=0;};
+  vector<Page> pages;
+  U work=0,elim=0;
 };
 U work=0,elim=0,scan=0;
-static const Item* start(const V& v,int x){
-  return lower_bound(v.data(),v.data()+v.size(),x<<sh,[](Item t,int k){return t.k<k;});
-}
-void gather(int d, Job jobs[][M]){
-  // Source layers have disjoint input memory. Collect a list per q,
-  // then lay out the outer products in blocks with common b.
-  struct Pending {vector<Outer> ops;U work=0;};
-  vector<Pending> bucket((N-d+1)*3*(d+1));
-  #pragma omp parallel for schedule(dynamic,1) if(N-d>6)
-  for(int q=1;q<=N-d;q++)for(int o=0;o<=2;o++){
-    auto &col=E[d+q][o];
-    for(int i=0;i<(int)col.size();i++){
-      auto &h=col[i];if(h.empty())continue;
-      auto &g=B[d+q][o].R[i];
-      auto emit=[&](int t,const V& s,const V& z){
-        if(t<q%2 || s.empty() || z.empty() || s.back().k>>sh<q || z.back().k>>sh<=q)return;
-        auto u=start(s,q),ue=u;
-        while(ue<(&s.back()+1)&&ue->k>>sh==q)ue++;
-        if(u==ue)return;
-        auto v=start(z,q+1);
-        while(v<(&z.back()+1)){
-          auto ve=v+1;
-          int y=v->k>>sh;
-          while(ve<(&z.back()+1)&&ve->k>>sh==y)ve++;
+struct Batch{Job* j; int lo,hi; U cost;};
+struct Pending{vector<Outer> ops;U work=0;};
+void gather(int d,Job jobs[][M],vector<Job*>& Q){
+  int nq=N-d;
+  vector<Pending> bucket((nq+1)*3*(d+1));
+  #pragma omp parallel for schedule(dynamic,1) if(nq>4)
+  for(int q=1;q<=nq;q++){
+    for(int o=0;o<3;o++){
+      auto& s=src[d+q][o];
+      if(!s.n)continue;
+      auto emit=[&](int t,Column& z,Column* cols){
+        if(t<q%2||z.off.empty())return;
+        for(int y=q+1;y<=d+q;y++){
+          auto& w=cols[y];if(w.off.empty())continue;
           int k=y-q,b=q%k,a=k-b;
-          auto &j=bucket[(q*3+t-q%2)*(d+1)+a];
-          j.ops.push_back({u,ue,v,ve,b});
-          j.work+=U(ue-u)*(ve-v);v=ve;
+          auto& j=bucket[(q*3+t-q%2)*(d+1)+a];
+          for(int i=0;i<s.n;i++){
+            if(!z.off[i].words||!w.off[i].words)continue;
+            Ptr v=w.off[i].p,ve=v+w.off[i].words;
+            int ny=0;for(auto p=v;p<ve;p=nextp(p))ny+=len(*p);
+            for(Ptr u=z.off[i].p;u<z.off[i].p+z.off[i].words;u=nextp(u)){
+               j.ops.push_back({u,v,ve,b});j.work+=U(len(*u))*ny;
+            }
+          }
         }
       };
-      emit(o,g,h);emit(2-o,h,g);
+      emit(o,s.x[q],s.y); emit(2-o,s.y[q],s.x);
     }
   }
-
-  #pragma omp parallel for collapse(2) schedule(dynamic,1) if(d>5)
   for(int a=1;a<=d;a++)for(int o=0;o<3;o++){
-    auto& j=jobs[o][a];
-    int pos[M]={};
-    int m=d-a;
-    for(int q=1;q<=N-d;q++){
-      auto& u=bucket[(q*3+o)*(d+1)+a];
-      j.work+=u.work;
-      for(auto& z:u.ops)++pos[z.b];
-    }
-    int total=0;
-    for(int i=0;i<=m;i++){int l=pos[i];pos[i]=total;total+=l;}
-    j.ops.resize(total);
-    for(int q=1;q<=N-d;q++){
-      auto& u=bucket[(q*3+o)*(d+1)+a];
-      for(auto& z:u.ops)j.ops[pos[z.b]++]=z;
-    }
+    auto &j=jobs[o][a];
+    for(int q=1;q<=nq;q++)j.work+=bucket[(q*3+o)*(d+1)+a].work;
+    if(j.work){j.a=a;j.o=o;Q.push_back(&j);}
   }
-}
-void setup(int d,Job& j){
-  int a=j.a,o=j.o,t=2-o-a%2,m=d-a;
-  assert(t>=0);
-  j.dst=&B[m][t];
-  int n=j.n=B[d][o].size();j.out.resize(n);j.rem.resize(n);
-  int old=j.old=j.dst->size();int* off=j.off;
-  // [0,old) carries the one-part outputs directly in basis coordinates.
-  // The rest carries a two-part output's tail, to be reduced. Its first
-  // column (old) is epsilon and can arise during elimination.
-  int width=old+1;off[0]=old;
-  for(int b=1;b<=m;b++){
-    off[b]=width;
-    if(b%2<=t)width+=B[m-b][t-b%2].size();
-  }
-  j.width=off[m+1]=width;
-  // A given cell receives at most one product per matching block
-  // and one for each pivot row. Guard the 64-bit delayed sum.
-  U perhead[M]={};
-  for(auto& g:j.ops) ++perhead[g.b];
-  if(U(old)+2>=safe || U(n)+2>=safe) {
-    cerr<<"Choose a smaller prime for this dimension.\n";abort();
-  }
-  j.periodic=(*max_element(perhead,perhead+M)+old+1>safe);
-  j.piv.assign(width,-1);
-  for(auto [k,id]:j.dst->pivot)j.piv[off[k>>sh]+(k&mask)]=id;
-  j.tile=clamp(200000/max(1,width),16,96)&~3;
-}
-struct Batch{
- Job* j;
- int lo,hi; U cost;
-};
-// Work on four rows of the same linear map with one pass over each sparse row.
-#include <immintrin.h>
-struct alignas(32) Quad {U x[4];};
-static inline __m256i load4(const Quad& a){
-  return _mm256_load_si256(reinterpret_cast<const __m256i*>(&a));
-}
-static inline void apply4(Quad& a,__m256i multiplier,int x){
-  auto v=_mm256_mul_epu32(multiplier,_mm256_set1_epi64x(x));
-  _mm256_store_si256(reinterpret_cast<__m256i*>(&a),_mm256_add_epi64(load4(a),v));
-}
-U run(int d,const Batch& batch){
-  Job& j=*batch.j;
-  int width=j.width,old=j.old,lo=batch.lo,hi=batch.hi;
-  auto& dst=*j.dst;
-  auto off=j.off;
-  const auto& piv=j.piv;
-  U elim=0;
-  vector<Quad> buf(size_t((hi-lo+3)/4)*width);
-  // The groups are sorted by b. Unusually long groups get a modular
-  // reduction before the next chunk. Reserve old+1 further products
-  // for the pivot updates in the same accumulator.
-  int last=-1; U terms=0;
-  for(auto& g:j.ops){
-    if((g.u->k&mask)>=hi||((g.ue-1)->k&mask)<lo)continue;
-    if(j.periodic){
-      if(g.b!=last){last=g.b;terms=0;}
-      if(terms>=safe-old-1){
-        int loCol=last?off[last]:0;
-        int hiCol=last?off[last+1]:old;
-        for(int z=0;z<hi-lo;z+=4){
-          Quad* w=buf.data()+size_t(z/4)*width;
-          for(int k=loCol;k<hiCol;++k)for(U& c:w[k].x)c%=P;
-        }
-        terms=0;
-      }
-      ++terms;
+  sort(Q.begin(),Q.end(),[](auto x,auto y){return x->work>y->work;});
+  #pragma omp parallel for schedule(dynamic,1) if(Q.size()>5)
+  for(int z=0;z<(int)Q.size();z++){
+    auto& j=*Q[z];
+    int a=j.a,o=j.o,t=2-o-a%2,m=d-a;
+    assert(t>=0);
+    j.dst=&B[m][t];
+    int n=j.n=B[d][o].size();j.out.resize(n);j.rem.resize(n);
+    int old=j.old=j.dst->size();int* off=j.off;
+    int width=old+1;off[0]=old;
+    for(int b=1;b<=m;b++){
+      off[b]=width;
+      if(b%2<=t)width+=B[m-b][t-b%2].size();
     }
-    auto i=g.u;
-    if((i->k&mask)<lo){
-      if(g.ue-g.u<64)while((i->k&mask)<lo)i++;
-      else i=lower_bound(i,g.ue,lo,[](Item v,int k){return (v.k&mask)<k;});
-    }
-    while(i<g.ue){
-      int z=i->k&mask;
-      if(z>=hi)break;
-      int row=(z-lo)/4;
-      Quad* w=buf.data()+size_t(row)*width+(g.b?off[g.b]:0);
-      Quad mult{};
-      do {
-        mult.x[i->k&3]=i->v;
-        ++i;
-      } while(i<g.ue&&(i->k&mask)<lo+4*row+4);
-      auto c=load4(mult);
-      for(auto v=g.v;v!=g.ve;++v)apply4(w[v->k&mask],c,v->v);
-    }
-  }
-  for(int i=lo;i<hi;i+=4){
-    auto r=buf.data()+size_t((i-lo)/4)*width;
-    for(int k=width-1;k>=old;--k){
-      __m256i t=load4(r[k]);
-      if(_mm256_testz_si256(t,t))continue;
-      int h=piv[k];
-      Quad f{};
-      if(h<0){
-        for(int l=0;l<4;l++){
-          int c=r[k].x[l]%P;
-          if(c)j.rem[i+l].push_back({k,c});
-        }
-        continue;
-      }
-      int active=0;
-      for(int l=0;l<4;l++){
-        int c=r[k].x[l]%P;
-        if(c){
-          f.x[l]=P-c;
-          r[h].x[l]+=c;
-          active++;
-        }
-      }
-      if(!active)continue;
-      auto &v=dst.R[h];elim+=active*v.size();
-      auto mult=load4(f);
-      for(auto [x,y]:v)apply4(r[off[x>>sh]+(x&mask)],mult,y);
+    j.width=off[m+1]=width;
+    if(U(max(n,old))+2>=safe)abort();
+    j.piv.assign(width,-1); j.nnz.resize(old);j.diag.resize(old);
+    // Direct columns are [0,old). Column old denotes epsilon.
+    // Split each old pivot row at page boundaries. The last page
+    // (diag) is applied when we encounter the pivot in the descending
+    // traversal. Defer the earlier pages to the target stripes. No
+    // intervening pivot needs those entries before we get there.
+    vector<int> first(m+1);
+    for(int b=0;b<=m;b++){
+      first[b]=j.stripes.size();
+      for(int i=off[b];i<off[b+1];i+=L)j.stripes.push_back({i,min(i+L,off[b+1]),{}});
     }
     for(int h=0;h<old;h++){
-      __m256i t=load4(r[h]);
-      if(_mm256_testz_si256(t,t))continue;
-      for(int l=0;l<4;l++){
-        int c=r[h].x[l]%P;
-        if(c)j.out[i+l].push_back({h,c});
+      int k=j.dst->pivot[h],col=off[k>>sh]+(k&mask);
+      assert(j.piv[col]==-1);j.piv[col]=h;
+      auto &r=j.dst->R[h];
+      for(Ptr p=r.data();p<r.data()+r.size();p=nextp(p)){
+        j.nnz[h]+=len(*p);if(base(*p)==base(k)){j.diag[h]=p;break;}
+        j.stripes[first[*p>>sh]+((*p&mask)/L)].lower.push_back({p,col,h});
       }
+    }
+    int np=(n+L-1)/L;
+    j.pages.resize(np);
+    vector<int> pos(np*(m+1));
+    for(int q=1;q<=nq;q++)for(auto g:bucket[(q*3+o)*(d+1)+a].ops)
+       ++pos[((*g.u&mask)/L)*(m+1)+g.b];
+    for(int i=0;i<np;i++){
+       int sum=0;
+       for(int b=0;b<=m;b++){auto& v=pos[i*(m+1)+b];int l=v;v=sum;sum+=l;}
+       j.pages[i].ops.resize(sum);
+    }
+    for(int q=1;q<=nq;q++)for(auto g:bucket[(q*3+o)*(d+1)+a].ops){
+      int i=(*g.u&mask)/L;
+      auto& pg=j.pages[i];pg.ops[pos[i*(m+1)+g.b]++]=g;
+      pg.cost+=len(*g.u)*U(g.ve-g.v);
+    }
+  }
+}
+// One 32-row task uses two 16-lane vectors. Keep all updates
+// to a 256-column elimination stripe in a 32 KiB accumulator window.
+constexpr int TILE=32,A=16;
+static_assert(L%TILE==0 && TILE%A==0 && A%4==0);
+struct alignas(64) Vec{U x[A];};
+inline __attribute__((always_inline)) void axpy(Vec* __restrict w,const Vec& f,Ptr p,int n){
+   __m256i m[A/4];
+   for(int t=0;t<A/4;t++)m[t]=_mm256_load_si256((__m256i*)f.x+t);
+   for(int k=0;k<n;++k){
+     // Extract the id and broadcast the packed word independently.
+     auto q=(__m256i*) &w[reinterpret_cast<const unsigned char*>(p)[4*k+3]];
+     asm("" : "+r"(q)); // share one address across the AVX2 stores
+     auto v=_mm256_and_si256(_mm256_set1_epi32(p[k]),_mm256_set1_epi32(0xffffff));
+     for(int t=0;t<A/4;t++)_mm256_store_si256(q+t,_mm256_add_epi64(_mm256_load_si256(q+t),_mm256_mul_epu32(m[t],v)));
+   }
+}
+U run(const Batch& task){
+  auto& j=*task.j;int lo=task.lo,hi=task.hi,old=j.old,width=j.width;
+  const int blocks=(hi-lo+A-1)/A;
+  static thread_local vector<Vec> buf;
+  static thread_local vector<unsigned char> live;
+  if((int)live.size()<old)live.resize(old);
+  size_t cells=size_t(blocks)*width;
+  if(buf.size()<cells)buf.resize(cells+cells/8);
+  memset(buf.data(),0,cells*sizeof(Vec));
+  int last=-1;U count=0;
+  int start=lo%L,end=start+hi-lo;
+  for(auto& g:j.pages[lo/L].ops){
+     Ptr p=g.u+1,pe=p+len(*g.u);
+     if(id(*p)>=end||id(pe[-1])<start)continue;
+     if(g.b!=last){last=g.b;count=0;}
+     // Each output cell gets at most one product per outer block,
+     // then at most one per old pivot. Fresh elimination starts from
+     // reduced residues and uses at most n additional products.
+     if(count++>=safe-old-1){
+       int left=last?j.off[last]:0,right=last?j.off[last+1]:old;
+       for(int z=0;z<blocks;z++)for(int k=left;k<right;k++)for(auto& x:buf[z*width+k].x)x%=P;
+       count=1;
+     }
+     if(id(*p)<start)p=len(*g.u)==L?p+start:lower_bound(p,pe,W(start)<<24);
+     int offset=g.b?j.off[g.b]:0;
+     while(p<pe&&id(*p)<end){
+        int z=(id(*p)-start)/A;
+        Vec f{};
+        do{f.x[id(*p)%A]=val(*p);++p;}while(p<pe&&id(*p)<start+(z+1)*A);
+        Vec* r=buf.data()+z*width+offset;
+        for(Ptr v=g.v;v<g.ve;v=nextp(v))axpy(r+(base(*v)&mask),f,v+1,len(*v));
+     }
+  }
+  U elim=0;
+  for(int z=0;z<blocks;z++){
+    Vec* r=buf.data()+z*width;
+    int i=lo+z*A;
+    memset(live.data(),0,old);
+    for(auto it=j.stripes.rbegin();it!=j.stripes.rend();++it){
+      Vec* w=r+it->lo;
+      for(auto [p,col,h]:it->lower){
+        if(live[h])axpy(w,r[col],p+1,len(*p));
+      }
+      for(int k=it->hi-1;k>=it->lo;--k){
+        U nz=0;for(auto c:r[k].x)nz|=c;if(!nz)continue;
+        int h=j.piv[k];
+        if(h<0){
+          for(int l=0;l<A;l++){int c=r[k].x[l]%P;if(c)j.rem[i+l].push_back({k,c});}
+          continue;
+        }
+        int active=0;
+        for(int l=0;l<A;l++){
+          int c=r[k].x[l]%P;
+          r[h].x[l]+=c;r[k].x[l]=c?P-c:0;
+          active+=c!=0;
+        }
+        if(!active)continue;
+        live[h]=1;
+        auto p=j.diag[h];
+        elim+=U(active)*j.nnz[h];
+        // Omit the unit pivot itself: this slot now holds -c.
+        axpy(w,r[k],p+1,len(*p)-1);
+      }
+    }
+    for(int h=0;h<old;h++){
+      U nz=0;for(auto c:r[h].x)nz|=c;if(!nz)continue;
+      for(int l=0;l<A;l++){int c=r[h].x[l]%P;if(c)j.out[i+l].push_back({h,c});}
     }
   }
   return elim;
@@ -286,74 +357,70 @@ double tprep=0,tfinish=0,trun=0;
 U sumold=0;
 void update(int d){
   double t0=omp_get_wtime();
-
-  Job jobs[3][M];gather(d,jobs);
-  vector<Job*> Q;
+  Job jobs[3][M];
+  vector<Job*> Q; gather(d,jobs,Q);
   vector<Batch> tasks;
-  for(int o=0;o<3;o++)for(int a=1;a<=d;a++){
-     Job& j=jobs[o][a];
-     if(!j.ops.size())continue;
-     j.a=a;j.o=o;Q.push_back(&j);
-     setup(d,j);
-     for(int i=0;i<j.n;i+=j.tile){
-       int hi=min(j.n,i+j.tile);
-       tasks.push_back({&j,i,hi,j.work*(hi-i)/j.n});
-     }
+  for(auto j:Q){
+    for(int i=0;i<j->n;i+=TILE){
+      auto &pg=j->pages[i/L];
+      if(pg.cost)tasks.push_back({j,i,min(i+TILE,j->n),pg.cost});
+    }
   }
   sort(tasks.begin(),tasks.end(),[](auto x,auto y){return x.cost>y.cost;});
-  sort(Q.begin(),Q.end(),[](auto x,auto y){return x->work>y->work;});
   double t1=omp_get_wtime(); tprep+=t1-t0;
   U el=0;
   #pragma omp parallel for schedule(dynamic,1) reduction(+:el) if(tasks.size()>12)
-  for(int k=0;k<(int)tasks.size();k++)el+=run(d,tasks[k]);
+  for(int k=0;k<(int)tasks.size();k++)el+=run(tasks[k]);
   sumold+=el;elim+=el;double t2=omp_get_wtime();trun+=t2-t1;
   #pragma omp parallel for schedule(dynamic,1) if(Q.size()>12)
   for(int k=0;k<(int)Q.size();k++)finish(d,*Q[k]);
-  double t3=omp_get_wtime(); tfinish+=t3-t2;
-  for(auto j:Q)work+=j->work,elim+=j->elim,scan+=j->ops.size();
+  for(auto j:Q){
+    work+=j->work;elim+=j->elim;
+    for(auto& p:j->pages)scan+=p.ops.size();
+  }
+  double t3=omp_get_wtime();tfinish+=t3-t2;
+  #pragma omp parallel for schedule(dynamic,1) if(Q.size()>12)
+  for(int k=0;k<(int)Q.size();k++){
+    auto j=Q[k];
+    vector<Job::Page>().swap(j->pages);vector<Stripe>().swap(j->stripes);
+  }
+
   for(int o=0;o<=2;o++){
     int n=B[d][o].size();auto& col=E[d][o];col.resize(n);
     #pragma omp parallel for schedule(static) if(n>256)
     for(int i=0;i<n;i++){
       size_t count=0;
       for(int a=1;a<=d;a++)if(!jobs[o][a].out.empty())count+=jobs[o][a].out[i].size();
-      auto& v=col[i];v.reserve(count);
-      for(int a=1;a<=d;a++)if(!jobs[o][a].out.empty())
-        for(auto [id,c]:jobs[o][a].out[i])v.push_back({a<<sh|id,c});
+      auto& v=col[i];v.reserve(count+count/12+2);
+      for(int a=1;a<=d;a++)if(!jobs[o][a].out.empty())pack(v,jobs[o][a].out[i],a);
     }
   }
+  #pragma omp parallel for schedule(dynamic,1) if(Q.size()>12)
+  for(int k=0;k<(int)Q.size();k++)vector<V>().swap(Q[k]->out);
 }
-U peak=0,peakB=0,peakE=0,peakF=0;
-// Heads x<=m-d can never occur again: the next reduction from level
-// m will consume at least m-d+1. Clear a whole pair if a side vanishes.
-void trim(int d){
-  U bz=0,ez=0,fz=0;
-  #pragma omp parallel for collapse(2) reduction(+:bz,ez,fz) schedule(static,1) if(d>8)
-  for(int m=0;m<=N;m++)for(int o=0;o<3;o++){
-    auto& b=B[m][o].R;auto& e=E[m][o];
-    if(m<d){for(auto& v:b)fz+=v.size();continue;}
-    B[m][o].pivot.clear();
-    for(size_t i=0;i<b.size();i++){
-      if(i>=e.size()){V().swap(b[i]);continue;}
-      auto shrink=[&](V& v){
-        if(v.empty() || v.front().k>>sh > m-d)return;
-        auto u=start(v,m-d+1);
-        if(u==v.data()+v.size()){V().swap(v);return;}
-        V(u,(const Item*)v.data()+v.size()).swap(v);
-      };
-      shrink(b[i]);shrink(e[i]);
-      if(b[i].empty()||e[i].empty()){V().swap(b[i]);V().swap(e[i]);}
-      bz+=b[i].size();ez+=e[i].size();
+void activate(int d){
+  #pragma omp parallel for schedule(dynamic,1) if(d>12)
+  for(int o=0;o<3;o++){
+    auto& s=src[d][o];s.n=E[d][o].size();
+    if(s.n){
+      auto lim=Source::limits(B[d][o].R,s.n);
+      s.load(s.x,B[d][o].R,Source::limits(E[d][o],s.n));
+      s.load(s.y,E[d][o],lim);
     }
   }
-  peak=max(peak,bz+ez+fz);peakF=max(peakF,fz);peakB=max(peakB,bz);peakE=max(peakE,ez);
+  #pragma omp parallel for schedule(static) if(N-d>12)
+  for(int m=d+1;m<=N;m++)for(auto& s:src[m]){
+    s.x[m-d].clear();s.y[m-d].clear();
+  }
 }
-int one(int d,const V& v){
+int one(int d,const Row& v){
   int a=0;
-  for(auto [k,c]:v){
-    if(k>>sh>1)break;
-    if(k>>sh==1){
-      auto& t=B[d-1][0].R[k&mask];if(!t[0].k)a=add(a,mul(t[0].v,c));
+  if(v.empty())return 0;
+  for(Ptr p=v.data();p<v.data()+v.size();p=nextp(p)){
+    if(*p>>sh>1)break;
+    if(*p>>sh==1)for(int j=1;j<=len(*p);j++){
+      auto& t=B[d-1][0].R[(base(*p)&mask)+id(p[j])];
+      if(t[0]>>sh==0)a=add(a,mul(val(t[1]),val(p[j])));
     }
   }
   return a;
@@ -371,6 +438,7 @@ void report(int n){
 }
 int main(int argc,char**argv){
   epoch=omp_get_wtime();
+  cerr<<"CPU count "<<omp_get_num_procs()<<endl;
   if(argc<2||(N=atoi(argv[1]))<1||N>200){
     cerr<<"Usage: solver N [verbose], 1 <= N <= 200\n";return 1;
   }
@@ -390,8 +458,8 @@ int main(int argc,char**argv){
     B[d][o].insert(move(z));
   }
   for(int a:{0,1})if(B[N][2-a].size() && (parity<0||a==parity)){
-    V y=B[N][2-a].R[0];
-    if(a==1)for(auto& e:y)e.v=(P+1)/2;
+    Row y=B[N][2-a].R[0];
+    if(a==1)for(size_t k=1;k<y.size();k+=2)y[k]=(P+1)/2;
     E[N][a].push_back(move(y));
   }
   for(int d=N;d>=1;--d){
@@ -401,8 +469,8 @@ int main(int argc,char**argv){
     int ans=0;
     for(int i=0;i<(int)E[d][1].size();++i)ans=add(ans,mul(one(d,B[d][1].R[i]),one(d,E[d][1][i])));
     cout<<N-d+1<<" "<<add(ans,ans)<<"\n";
-    trim(d); if(argc>2)cerr<<"d="<<d<<" ",report(N);
+    activate(d); if(argc>2)cerr<<"d="<<d<<" ",report(N);
   }
   cerr<<"prep "<<tprep<<" run "<<trun<<" finish "<<tfinish<<" old "<<sumold<<" new "<<elim-sumold<<"\n";
-  report(N); cerr<<"peak "<<peak<<" oldB "<<peakB<<" oldE "<<peakE<<" pending "<<peakF<<"\n";
+  report(N);
 }

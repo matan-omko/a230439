@@ -24,7 +24,16 @@ The state is stored in compressed form. For each budget $d$ and odd count $o$, $
 
 To produce layer $d$, take every pair of source rows at $d+q$ in both orientations. The $q$-slice of one row is already in $B[d,o]$ coordinates; multiply it by the $y$-slice of the opposite row and sum over all $(q,y)$ giving the same $a$. If $b=0$ the right suffix already lies in $B[d-a,t]$ with $t=2-o-(a \bmod 2)$. If $b>0$, prefixing $b$ gives raw first-letter coordinates, which are reduced against the existing pivots; independent remainders become new rows. Old rows are never rewritten, and every insertion goes to a strictly smaller budget than the tensor being assembled, so jobs with different $(a,o)$ run in parallel without conflicts. Once layer $d$ is scored, heads that can no longer be used are freed. No interpolation or oracle is involved, and pivots may differ between primes, so CRT needs no rank assumption.
 
-The inner products use AVX2 with four 64-bit lanes of 32-bit products, and the accumulators are reduced periodically, guarded by a count of multiply-adds per coordinate.
+### Implementation
+
+The current solver keeps the recurrence and echelon order above and changes only storage and kernels:
+
+- Rows are stored in pages. A page header gives the head and a range of 256 suffix ids; each entry takes one byte for the offset and three for the residue.
+- Slices are grouped by their last possible use (the smaller of the head and the opposite row's largest head), so a group is freed as soon as it is dead and surviving tails are never recopied.
+- Each 32-row task updates 16 rows at a time with four AVX2 vectors (four 64-bit lanes of 32-bit products), with accumulators reduced periodically under a count of multiply-adds per coordinate.
+- Deferred pivot updates are applied in descending 256-column strips, so the active accumulator stays within 32 KiB. Workers reuse scratch storage and skip inactive pivots.
+
+At N = 150 (even, same prime, same CPU share) this gives identical residues and work counts with 38% less wall time and 36% less memory than the previous version. jemalloc (`LD_PRELOAD`) is optional; `launch.sh` uses it when installed.
 
 ## Building and running
 
@@ -38,13 +47,14 @@ PARITY=1 ./solver 144 > odd.txt      # odd n only
 
 Without `PARITY` both parities run in one pass. `run.sh N PRIME PARITY` compiles the solver for that prime, writes `crt/N.PRIME.pPARITY`, checks it against `../data/values.csv` modulo the prime, and merges both parities into `crt/N.PRIME` once both exist. For example, `./run.sh 60 16777213 0 && ./run.sh 60 16777213 1` takes a few seconds and checks $n \le 60$.
 
-Measured on a 24-core laptop, for one prime and one parity:
+Measured on a shared 24-core laptop (24 threads requested, other jobs running), for one prime and one parity:
 
-| N | wall time | peak memory |
-|---|---|---|
-| 150 | ~126 s | ~5 GB |
-| 160 | 233 s | 8.1 GB |
-| 180 | 1439 s | 20.7 GB |
+| N | parity | wall time | peak memory |
+|---|---|---|---|
+| 150 | even | 110 s | 3.2 GB |
+| 150 | odd | 121 s | 2.9 GB |
+| 160 | even | 233 s | 4.8 GB |
+| 160 | odd | 204 s | 4.6 GB |
 
 ## From residues to exact values
 
@@ -81,8 +91,17 @@ The bound counters sweep completed blocks in endpoint order. They hold the match
 
 ## Status toward n = 200
 
-`lift.py` would reconstruct $F(141),\dots,F(200)$ from six 24-bit primes (16777213, 16777199, 16777183, 16777153, 16777141, 16777139), each run as two parity passes at N = 200 and saved as `crt/200.<prime>`. With the current code that is projected at about 18 to 20 hours in total with peak memory of about 50 to 55 GB. Optimization is in progress; $F(200)$ has not been computed.
+The renewal lift reconstructs $F(141),\dots,F(200)$ from six 24-bit primes (16777213, 16777199, 16777183, 16777153, 16777141, 16777139): the largest enclosure width at N = 200 is about 143.6 bits and the six-prime product is about 144 bits. Each prime is run as two parity passes at N = 200. Extrapolating the measured work and throughput, the 12 passes are projected at about 9 to 11 hours in total with a peak of 30 to 35 GB. This has not been run yet; $F(200)$ has not been computed.
+
+To launch (from `code/`):
+
+```sh
+python3 certify.py test   # self-test: enclosure widths per N, and the 144 lift from saved residues
+./launch.sh 200           # 12 sequential passes into results/, then certify.py 200 results
+```
+
+`launch.sh` builds one binary per prime, runs even then odd for each prime, checks every half against `../data/values.csv` and the saved residues (`certify.py check`), and stores a checksum. Rerunning the same command resumes: checked halves are skipped and an interrupted half restarts. Each invocation stops after 12 hours by default (`./launch.sh 200 HOURS` to change it). `WRAP="..."` prefixes every build and solver command with a resource limiter, and `THREADS` sets the OpenMP thread count. The last step, `python3 certify.py 200 results`, merges the parities, applies the renewal certificate from the exact 140-term seed, cross-checks against `crt/F144.txt` and `crt/150.16777213`, and writes `results/F200.txt`. `results/` is not tracked.
 
 ## Credits
 
-The algorithm and code were developed with OpenAI GPT-6.3 (Astra) via Codex, and Anthropic Claude.
+OpenAI ChatGPT/Codex and Anthropic Claude assisted with the algorithm, code and computations.

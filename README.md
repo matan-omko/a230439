@@ -83,4 +83,4 @@ The [build notes](docs/README.md) describe the site.
 
 ## Citation and credits
 
-See [CITATION.cff](CITATION.cff). Original code is [MIT licensed](LICENSE) and the [article](paper/LICENSE) is CC BY 4.0. [KaTeX](docs/katex/LICENSE) is distributed under its own license. OpenAI ChatGPT and Anthropic Claude assisted with the proof, formalization, computations and writing.
+See [CITATION.cff](CITATION.cff). Original code is [MIT licensed](LICENSE) and the [article](paper/LICENSE) is CC BY 4.0. [KaTeX](docs/katex/LICENSE) is distributed under its own license. OpenAI ChatGPT/Codex and Anthropic Claude assisted with the proof, formalization, computations and writing.
