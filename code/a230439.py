@@ -1,26 +1,23 @@
-"""Exact F(1..N) for OEIS A230439, 1 <= N <= 200, printed as CSV "n,F" to stdout.
-
-    python3 a230439.py N [--direct] [--gpu]
-
-Each pass runs solver.cpp for one 24-bit prime and one parity of n; the residues are
-combined by CRT. With n <= 144 (or --direct) the result is the unique solution below an
-upper bound on F. Beyond the table, F(1..144) from data/values.csv seed the renewal
-interval of README.md, which needs fewer primes (6 instead of 9 at N = 200). Binaries,
-tables and residues are cached in code/cache/, so an interrupted run resumes by pass.
---gpu builds solver.cpp with the CUDA kernels of gpu.cu (needs nvcc) for the large jobs.
-OMP_NUM_THREADS sets the threads (4 by default with --gpu); jemalloc is preloaded when installed.
-"""
-import csv, os, shutil, subprocess, sys
+"""Exact ordered Frobenius seaweed counts through rank N (at most 200)."""
+import argparse
+import csv
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 from collections import defaultdict
-from math import isqrt, prod
+from math import isqrt
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / 'cache'
-SEED = HERE.parent / 'data' / 'values.csv'
+DATA = HERE.parent / 'data'
+SEED = 64
+FOREST_WINDOW = 12
 L, K = 22, 64      # bound window; exact M_i for i <= K from endpoint counts
 JEMALLOC = '/usr/lib/x86_64-linux-gnu/libjemalloc.so.2'
-GPU = '--gpu' in sys.argv
+WARNINGS = ('-Wall', '-Wextra', '-Werror')
 
 
 def log(*a):
@@ -37,7 +34,7 @@ def primes(k):
     return out
 
 
-def build(name, srcs, *flags, cc=('g++', '-march=native')):
+def build(name, srcs, *flags, cc=('g++', '-march=native', *WARNINGS)):
     exe = CACHE / name
     if not exe.exists() or exe.stat().st_mtime < max((HERE / s).stat().st_mtime for s in srcs):
         log('compiling', name)
@@ -46,60 +43,70 @@ def build(name, srcs, *flags, cc=('g++', '-march=native')):
     return exe
 
 
-def solver(p):
-    if not GPU:
+def solver(p, gpu):
+    if not gpu:
         return build(f'solver-{p}', ['solver.cpp'], '-fopenmp', f'-DPRIME={p}')
     nvcc = shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'
     lib = Path(nvcc).resolve().parent.parent / 'lib64'
-    obj = build(f'gpu-{p}.o', ['gpu.cu'], '-c', f'-DPRIME={p}', cc=(nvcc, '-arch=native'))
+    obj = build(f'gpu-{p}.o', ['gpu.cu'], '-c', f'-DPRIME={p}', cc=(
+        nvcc, '-arch=native', '-Werror', 'all-warnings', '-Xcompiler=' + ','.join(WARNINGS)))
     return build(f'solver-gpu-{p}', ['solver.cpp', 'gpu.cu'], '-fopenmp', f'-DPRIME={p}', '-DGPU',
                  str(obj), f'-L{lib}', f'-Wl,-rpath,{lib}', '-lcudart')
 
 
-def run(name, cmd, n, env=None):
-    """Cached output of cmd: n lines "i v...", as a list of int rows (row 0 = None)."""
+def run(name, command, n, env=None):
+    """Build and run only on a cache miss. Publish completed passes atomically."""
     out = CACHE / name
     if not out.exists():
         log('running', name)
+        cmd = command()
         tmp = Path(f'{out}.tmp')
         with open(tmp, 'w') as f, open(f'{out}.log', 'w') as e:
             subprocess.run(cmd, stdout=f, stderr=e, check=True, env=env)
         tmp.replace(out)
     rows = [None] + [list(map(int, l.split())) for l in out.read_text().splitlines()]
-    assert len(rows) > n and all(rows[i][0] == i for i in range(1, n + 1)), out
+    if len(rows) <= n or any(rows[i][0] != i for i in range(1, n + 1)):
+        raise ValueError(f'invalid cache file {out}')
     rows = [None] + [r[1:] for r in rows[1:]]
     return rows[:n + 1]
 
 
-def residues(N, p):
-    """F(1..N) mod p; both parities as separate passes (half the memory each)."""
-    exe = solver(p)
+def residues(N, p, forest, gpu):
+    """A larger budget serves all smaller ranks. Forests share all three columns."""
     env = dict(os.environ)
+    env.pop('PARITY', None)
     if os.path.exists(JEMALLOC) and 'LD_PRELOAD' not in env:
         env.update(LD_PRELOAD=JEMALLOC, MALLOC_CONF='dirty_decay_ms:300,muzzy_decay_ms:0')
-    if GPU:  # the host thread driving the GPU should not compete with spinning workers
+    if gpu:
         env.setdefault('OMP_WAIT_POLICY', 'PASSIVE')
         env.setdefault('OMP_NUM_THREADS', '4')
-    r = [0] * (N + 1)
-    for a in (0, 1):
-        # A pass at budget N' >= N gives the same residues for n <= N.
-        done = [int(f.name.split('.')[0]) for f in CACHE.glob(f'*.{p}.p{a}')]
-        M = min([m for m in done if m >= N], default=N)
-        env['PARITY'] = str(a)
-        rows = run(f'{M}.{p}.p{a}', [str(exe), str(M)], N, env)
-        for n in range(1, N + 1):
-            assert rows[n][0] == 0 or n % 2 == a
-            r[n] += rows[n][0]
-    return r
+
+    def cached(mode, *args):
+        suffix = f'.{p}.{mode}'
+        budgets = (int(f.name.split('.')[0]) for f in CACHE.glob('*' + suffix))
+        budget = min((m for m in budgets if m >= N), default=N)
+        name = f'{budget}{suffix}'
+        return run(name, lambda: [solver(p, gpu), str(budget), *args], N, env)[1:]
+
+    if forest:
+        return cached('forest', 'forest')
+    rows = []
+    for parity in (0, 1):
+        env['PARITY'] = str(parity)
+        part = cached(f'p{parity}')
+        if any(row != [0] for n, row in enumerate(part, 1) if n % 2 != parity):
+            raise ValueError(f'wrong parity modulo {p}')
+        rows.append(part)
+    return [[rows[n % 2][n - 1][0]] for n in range(1, N + 1)]
 
 
-def crt(N, ps):
-    z, m = [0] * (N + 1), 1
-    for p in ps:
-        r, u = residues(N, p), pow(m, -1, p)
-        z = [x + m * ((y - x) * u % p) for x, y in zip(z, r)]
-        m *= p
-    return z, m
+def combine(values, modulus, rows, p):
+    """Extend every channel of a rectangular CRT table by one prime."""
+    inverse = pow(modulus, -1, p)
+    for channel, column in zip(values, zip(*rows)):
+        for n, residue in enumerate(column, 1):
+            channel[n] += modulus * ((residue - channel[n]) * inverse % p)
+    return modulus * p
 
 
 def disjoint_bound(N):
@@ -118,98 +125,197 @@ def disjoint_bound(N):
     return ans
 
 
-def direct(N):
-    bd = disjoint_bound(N)
-    k = next(k for k in range(1, 20) if prod(primes(k)) > max(bd))
-    z, m = crt(N, primes(k))
-    assert all(0 < z[n] <= bd[n] and (n == 1 or z[n] % 2 == 0) for n in range(1, N + 1))
-    return z
+def unrestricted_prefixes(N):
+    """Fix the first colour. The two endpoints differ by the odd count modulo 2."""
+    counts = [[1]] + [[0] * (m + 1) for m in range(1, N + 1)]
+    for m in range(1, N + 1):
+        counts[m][m % 2] += 1
+        for h, c in enumerate(counts[m]):
+            if not c:
+                continue
+            for x in range(1, N - m + 1):
+                counts[m + x][h + x % 2] += c
+                # A colour switch exposes x vertices for the h permanent ends.
+                if x >= h:
+                    counts[m + x][h + (x + h) % 2] += c
+    return counts
+
+
+def forest_bound(prefixes):
+    """One majorant for each of K_even, K_odd, H, per orientation."""
+    N = len(prefixes) - 1
+    even, odd, free = ([0] * (N + 1) for _ in range(3))
+    for m, row in enumerate(prefixes):
+        sums = [0]
+        for count in row:
+            sums.append(sums[-1] + count)
+        for k in range(1, N - m + 1):
+            # First full cut j beyond m is h or h+1, with j <= k.
+            pinned = odd if k % 2 else even
+            pinned[m + k] += sums[min(k, m + 1)] + sums[min(k + 1, m + 1)]
+            # A free final vertex uses two fewer odds and allows at most four endings.
+            if k >= 3 and k % 2:
+                free[m + k] += 4 * sums[min(k - 1, m + 1)]
+    return list(map(max, zip(even, odd, free)))
 
 
 def conv(a, b, n):
     return sum(a[i] * b[n - i] for i in range(n + 1))
 
 
-def renewal_tables():
-    """Integer upper bounds G, E, M on joint-free pieces (index = gap count), with exact M_1..M_K."""
+def renewal_tables(forest):
+    """Return bounds on J, J+numerator and M. M[1..K] is exact."""
     exe = build('bounds', ['bounds.cpp'])
-    g = [r[0] for r in run(f'g{L}', [str(exe), str(L), '200', 'g'], 200)[1:]]
-    em = run(f'em{L}', [str(exe), str(L), '200', 'em'], 200)[1:]
-    e, m = [r[0] // 2 for r in em], [r[1] // 2 for r in em]
-    assert all(0 <= m[i] <= e[i] <= g[i] for i in range(200))
-    # Endpoint counts D_k (words from A to any cut) satisfy D = M + M*D.
-    ps, d, q = primes(3), [0] * (K + 1), 1
-    for p in ps:
-        exe = solver(p)
-        z, u = run(f'end{K + 1}.{p}', [str(exe), str(K + 1), 'endpoint'], K + 1), pow(q, -1, p)
-        for k in range(1, K + 1):
-            d[k] += q * ((z[k + 1][0] - d[k]) * u % p)
-        q *= p
-    h = disjoint_bound(K + 1)
-    assert q > max(h) and all(0 <= d[k] <= h[k + 1] for k in range(K + 1))
-    M = [0] * (K + 1)
-    for k in range(1, K + 1):
-        M[k] = d[k] - conv(M, d, k)
-    assert M[:17] == [0, 1, 0, 0, 1, 0, 3, 0, 4, 2, 13, 4, 14, 14, 49, 30, 73]
-    for i in range(K + 1):
-        assert 0 <= M[i] <= m[i] and (i >= L or m[i] == M[i])
-        m[i] = M[i]
-    return g, e, m
+
+    def table(mode, window=L):
+        return run(f'{mode}{window}', lambda: [exe, str(window), '200', mode], 200)[1:]
+
+    em = table('em')
+    e, m = ([row[i] // 2 for row in em] for i in (0, 1))
+    # Endpoint counts D_k (words from A to either cut) satisfy D = M + M*D.
+    d, modulus = [0] * (K + 1), 1
+    env = dict(os.environ)
+    env.pop('PARITY', None)
+    for p in primes(3):
+        rows = run(f'end{K + 1}.{p}', lambda: [solver(p, False), str(K + 1), 'endpoint'],
+                   K + 1, env)
+        modulus = combine([d], modulus, rows[2:], p)
+    bound = disjoint_bound(K + 1)
+    if modulus <= max(bound) or any(x > bound[i + 1] for i, x in enumerate(d)):
+        raise ArithmeticError('invalid endpoint counts')
+    exact = [0] * (K + 1)
+    for i in range(1, K + 1):
+        exact[i] = d[i] - conv(exact, d, i)
+        if not 0 <= exact[i] <= m[i] or (i < L and exact[i] != m[i]):
+            raise ArithmeticError(f'inconsistent M at {i}')
+        m[i] = exact[i]
+
+    if forest:
+        joint = forest_bound([[1]] + table('forest', FOREST_WINDOW))
+        # I (specified first cut) <= half the ordered joint-free count.
+        e.append(0)  # J[0] = 0, so E[200] is never needed.
+        extra = [0] + [conv(joint, e, n) for n in range(1, 201)]
+    else:
+        joint = [0] + [row[0] for row in table('g')]
+        extra = [0] + [2 * conv(e, e, n - 1) for n in range(1, 201)]
+    return joint, [x + y for x, y in zip(joint, extra)], m
 
 
-def interval(data, F, n, s):
-    """Integer interval containing F(n), from F(1..n-1) and the bounds; anchor q = F(s)/F(s-1)."""
-    G, E, M = data
-    a, b, h = F[s], F[s - 1], n - 1
-    lo = hi = a * F[n - 1]
-    lo -= a * (G[h - 1] + 2 * conv(E, E, h - 1))
-    hi += b * (G[h] + 2 * conv(E, E, h))
-    for i in range(1, h + 1):
+def interval(tables, values, n, forest):
+    """Bound the next coefficient of (1-M)(F-J) after multiplying by b-a*z."""
+    joint, upper, middle = tables
+    a, b = (0, 1) if forest else (values[SEED], values[SEED - 1])
+    lo = a * (values[n - 1] - upper[n - 1])
+    hi = a * values[n - 1] + b * upper[n]
+    for i in range(1, n):
         j = n - i
-        assert i <= K or j <= s
-        delta = b * F[j] - a * F[j - 1]
-        lower, upper = delta - b * G[j - 1], delta + (a * G[j - 2] if j >= 2 else 0)
-        if i <= K:
-            lo += M[i] * lower; hi += M[i] * upper
-        else:
-            lo += M[i] * min(0, lower); hi += M[i] * max(0, upper)
-    return -(-lo // b), hi // b
+        delta = b * values[j] - a * values[j - 1]
+        lower, higher = delta - b * joint[j], delta + a * joint[j - 1]
+        # An uncertain nonnegative multiplier may vanish, regardless of sign.
+        lo += middle[i] * (lower if i <= K else min(0, lower))
+        hi += middle[i] * (higher if i <= K else max(0, higher))
+    return max(0, -(-lo // b)), hi // b
 
 
-def renewal(N, seed):
-    s = len(seed) - 1
-    assert s < N <= min(200, s + K)
-    data = renewal_tables()
-    # Zeros in place of unknown F(n > s) shift both ends equally (all their multipliers are
-    # exact), so the widths are known before any pass; +1 allows for rounding.
-    f0 = seed + [0] * (N - s)
-    width = max(b - a + 2 for a, b in (interval(data, f0, n, s) for n in range(s + 1, N + 1)))
-    k = next(k for k in range(1, 20) if prod(primes(k)) > width)
-    log(f'renewal from {s}: max width {width.bit_length()} bits, {k} primes')
-    z, m = crt(N, primes(k))
-    for p in primes(k):
-        assert all(x % p == y % p for x, y in zip(seed, residues(N, p)))
-    f = list(seed)
-    for n in range(s + 1, N + 1):
-        a, b = interval(data, f, n, s)
-        c = a + (z[n] - a) % m
-        assert c <= b and b - a + 1 <= width and c > 0 and c % 2 == 0
-        f.append(c)
-    return f
+def reference(kind):
+    filename = {'A': 'values.csv', 'D': 'values-D.csv'}.get(kind, 'values-B.csv')
+    with (DATA / filename).open(newline='') as f:
+        rows = csv.reader(f)
+        next(rows)
+        return {int(n): int(x) for n, x in rows}
+
+
+def counts(kind, N, gpu=False, direct=False):
+    forest = kind != 'A'
+    seed = N if direct else min(N, SEED)
+    bound = forest_bound(unrestricted_prefixes(seed)) if forest else disjoint_bound(seed)
+    tables = renewal_tables(forest) if N > seed else None
+    residues_crt = [[0] * (N + 1) for _ in range(3 if forest else 1)]
+    values = [[0] for _ in residues_crt]
+    modulus = 1
+    candidates = iter(primes(9))  # both direct bounds are below the nine-prime product
+    # Reconstruct in rank order. At each step all earlier coefficients are exact.
+    for n in range(1, N + 1):
+        for column, known in zip(residues_crt, values):
+            if n <= seed:
+                lo, hi = 0, bound[n]
+            else:
+                lo, hi = interval(tables, known, n, forest)
+            # Forest channels count one orientation. The solver emits both.
+            while modulus <= hi - lo:
+                p = next(candidates)
+                rows = residues(N, p, forest, gpu)
+                if any(len(row) != len(values) or any(not 0 <= x < p for x in row) for row in rows):
+                    raise ValueError(f'invalid residues modulo {p}')
+                if forest:
+                    half = (p + 1) // 2
+                    rows = [[x * half % p for x in row] for row in rows]
+                for old, incoming in zip(values, zip(*rows)):
+                    if any(x % p != y for x, y in zip(old[1:], incoming)):
+                        raise ArithmeticError(f'inconsistent prefix modulo {p}')
+                modulus = combine(residues_crt, modulus, rows, p)
+            result = lo + (column[n] - lo) % modulus
+            if result > hi:
+                raise ArithmeticError(f'no representative at rank {n}')
+            known.append(result)
+
+    if not forest:
+        total = values[0]
+    else:
+        even, odd, free = values
+        total = [2 * (x + y) for x, y in zip(even, odd)]
+        if kind == 'D':
+            paths = reference('A')
+            for n in range(2, N + 1):
+                crossing = 0 if n % 2 else 2 * paths[n // 2]
+                total[n] = 4 * (even[n] + free[n]) - 2 * odd[n - 1] + crossing
+            total[1] = 0
+    log(f'{kind} through {N}, CRT modulus {modulus.bit_length()} bits')
+    expected = reference(kind)
+    for n in range(2 if kind == 'D' else 1, N + 1):
+        if total[n] <= 0 or (n > 1 and total[n] % 2) or (n <= 80 and total[n] != expected[n]):
+            raise ArithmeticError(f'inconsistent {kind} count at {n}')
+    return total
+
+
+def test(gpu):
+    # Independent small-rank checks from PROBLEM.md, including D2 and D3.
+    for kind, small in {'A': [1, 2, 6, 14], 'B': [2, 4, 10, 22],
+                        'C': [2, 4, 10, 22], 'D': [4, 14, 22]}.items():
+        start = 2 if kind == 'D' else 1
+        actual = counts(kind, 32, gpu)[start:]
+        expected = reference(kind)
+        if actual != [expected[n] for n in range(start, 33)] or actual[:len(small)] != small:
+            raise ArithmeticError(f'{kind} test failed')
+        log(f'{kind} ranks {start}..32 OK')
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a not in ('--direct', '--gpu')]
-    if len(args) != 1 or not args[0].isdigit() or not 1 <= int(args[0]) <= 200:
-        sys.exit(__doc__)
-    N = int(args[0])
+    global CACHE
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('N', type=int, nargs='?')
+    parser.add_argument('--type', choices=tuple('ABCD'))
+    parser.add_argument('--gpu', action='store_true')
+    parser.add_argument('--direct', action='store_true', help='use only combinatorial upper bounds')
+    parser.add_argument('--test', action='store_true', help='check every type through rank 32')
+    args = parser.parse_args()
     CACHE.mkdir(exist_ok=True)
-    with open(SEED, newline='') as fh:
-        seed = [0] + [int(r['F']) for r in csv.DictReader(fh)][:144]  # renewal seed: n <= 144
-    f = direct(N) if '--direct' in sys.argv or N < len(seed) else renewal(N, seed)
-    print('n,F')
-    for n in range(1, N + 1):
-        print(f'{n},{f[n]}')
+    if args.test:
+        if args.N is not None or args.type or args.direct:
+            parser.error('use --test alone or with --gpu')
+        # Exercise fresh kernels even when production residues are already cached.
+        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+            CACHE = Path(directory)
+            test(args.gpu)
+        return
+    start = 2 if args.type == 'D' else 1
+    if args.N is None or not start <= args.N <= 200:
+        parser.error(f'expected {start} <= N <= 200')
+    result = counts(args.type or 'A', args.N, args.gpu, args.direct)
+    # The original no-type invocation is also used by the Pages workflow.
+    print('r,F' if args.type else 'n,F')
+    for n in range(start, args.N + 1):
+        print(f'{n},{result[n]}')
 
 
 if __name__ == '__main__':
