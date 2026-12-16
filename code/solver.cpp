@@ -1,7 +1,14 @@
-// Symmetric two-composition DP. Each size bound d has its own spaces B[d][o].
-// E[d,o][i] is the partner of basis vector i, encoded as first letter + suffix id.
-// D=E+transpose(E). Words may end early. The terminal rule determines the rank.
+// Symmetric two-composition DP. Both kernels store a tensor E+transpose(E).
+// Paths grade suffixes by weight budget and odd count. Forests share
+// suffixes across degrees of the series in Section 07 of the paper.
+#ifdef FOREST
+#include <algorithm>
+#include <climits>
+#include <iostream>
+#include <vector>
+#else
 #include<bits/stdc++.h>
+#endif
 #include<sys/resource.h>
 #include<omp.h>
 #ifdef FOREST
@@ -26,12 +33,373 @@ using U=unsigned long long;
 inline int mul(int a,int b){return U(a)*b%P;}
 inline int add(int a,int b){a+=b;return a>=P?a-P:a;}
 int inv(int a){int v=1;for(int x=P-2;x;x>>=1,a=mul(a,a))if(x&1)v=mul(a,v);return v;}
+struct Item{int k,v;};
+using V=vector<Item>;
+#ifdef FOREST
+#define GPU_HEADER
+#include "gpu.cu"
+namespace forest {
+// Head zero stands for a sum over all positive heads. Only the unrestricted
+// series (id 0) contains epsilon, with coefficient one at degree zero.
+constexpr int stride=1<<16;
+int head(int k){return k>>16;}
+int indexOf(int k){return k&65535;}
+
+// Stable 32-bit positions for both kernels. Never split a block across pages.
+struct Archive {
+  const char* directory=getenv("FOREST_SCRATCH");
+  vector<Page*> pages;
+  vector<int> ends;
+  int used=pageSize;
+  static constexpr size_t bytes=sizeof(Page);
+  Page* allocate(){
+    if(!directory)return new Page;
+    int fd=open(directory,O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
+    if(fd<0){perror(directory);exit(1);}
+    int error=posix_fallocate(fd,0,bytes);
+    if(error){errno=error;perror(directory);exit(1);}
+    void* p=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    close(fd);
+    if(p==MAP_FAILED){perror("mmap");exit(1);}
+    return static_cast<Page*>(p);
+  }
+  ~Archive(){
+    for(auto p:pages){
+      if(directory)munmap(p,bytes);
+      else delete p;
+    }
+  }
+  uint32_t store(const V& v){
+    if(v.size()>pageSize)abort();
+    if(used+v.size()>pageSize){
+      if(pages.size()>=(1u<<(32-pageBits)))abort();
+      pages.push_back(allocate());ends.push_back(0);used=0;
+    }
+    uint32_t start=(pages.size()-1)*pageSize+used;
+    auto page=pages.back();
+    for(auto [k,c]:v){
+      page->word[used]=(uint32_t(k)<<24)|c;
+      page->high[used++]=uint8_t(k>>8);
+    }
+    ends.back()=used;
+    return start;
+  }
+#ifdef GPU
+  void publish(){
+    static size_t page=0;
+    static int start=0;
+    while(page<pages.size()){
+      int end=ends[page];
+      if(start<end)upload(page,start,pages[page],end-start);
+      if(page+1==pages.size())break;
+      ++page;start=0;
+    }
+  }
+#endif
+} archive;
+vector<int> minimum;
+struct Slice {
+  uint32_t start;
+  int size;
+  int offset()const{return start&(pageSize-1);}
+  const Page* page()const{return archive.pages[start>>pageBits];}
+  void trim(int limit){
+    const Page* data=page();
+    while(size&&minimum[data->id(offset()+size-1)]>limit)size--;
+  }
+};
+struct Block {
+  V v;
+  uint32_t start=0;
+  vector<int> off;
+  void seal(){
+    if(v.empty())return;
+    int h=head(v.back().k);
+    off.resize(h+2);
+    int i=0;
+    for(int a=0;a<=h;a++){
+      off[a]=i;
+      while(i<int(v.size())&&head(v[i].k)==a)i++;
+    }
+    off[h+1]=i;
+    start=archive.store(v);
+    V().swap(v);
+  }
+  int maxHead()const{return int(off.size())-2;}
+  Slice at(int h)const{
+    if(h>maxHead())return {0,0};
+    return {start+off[h],off[h+1]-off[h]};
+  }
+  template<class F> void visit(int limit,F f)const{
+    if(off.empty())return;
+    const Page* data=archive.pages[start>>pageBits];
+    for(int h=0;h<=min(maxHead(),limit);h++)
+      for(int i=off[h];i<off[h+1];i++){
+        int pos=(start&(pageSize-1))+i;
+        f(h,data->id(pos),data->value(pos));
+      }
+  }
+};
+// Slot r of row p stores C_p[r] in x, Y_p[birth+r] in y, and
+// -L_{*,p}[birth+r] in subtract for r>0. The latter is transposed.
+struct Coefficient {
+  Block x,y,subtract;
+};
+struct Series {
+  // The owner (i,a) defines C_p. Other multipliers at the birth
+  // degree are negated in links, to apply as each C_p[r] becomes known.
+  int birth,owner,pivot,scale;
+  vector<Coefficient> coeff;
+  V links;
+  Series(int t,int k,int col,int f):birth(t),owner(k),pivot(col),scale(f),coeff(N-t){}
+};
+vector<Series> rows;
+U terms,elim,products,storage;
+
+struct Panel {
+  vector<Product> ops;
+  vector<U> buf;
+  int width;
+  U* row(int i){return buf.data()+size_t(i)*width;}
+};
+// Reuse the same transfer buffers at successive degrees.
+Panel panels[M];
+struct Layer {
+  int t,n,d,top,largest;
+  vector<int> owners;
+  Layer(int t):t(t),n(rows.size()),d(N-t),top(min(t,d)),owners((top+1)*n){
+    // Unknown coefficient r has cost at least r+1. Child bounds from
+    // earlier iterations remain valid even for mutually recursive series.
+    minimum.resize(n,1);minimum[0]=0;
+    for(int p=1;p<n;p++){
+      auto& s=rows[p];int w=t-s.birth+1;
+      for(int r=0;r<t-s.birth&&r<w;r++)
+        s.coeff[r].x.visit(w-r-1,[&](int b,int j,int){w=min(w,r+b+minimum[j]);});
+      minimum[p]=w;
+      if(head(s.owner)<=top)owners[pos(s.owner)]=p;
+    }
+    largest=*max_element(minimum.begin(),minimum.end());
+    for(int a=0;a<=top;a++){
+      panels[a].width=n*(1+min(t,cap(a)));
+      panels[a].ops.clear();
+    }
+    if(t>d)panels[top+1]=Panel{};
+  }
+  int pos(int key)const{return head(key)*n+indexOf(key);}
+  int cap(int a)const{return d-max(1,a);}
+  bool live(int key)const{return head(key)<=top&&minimum[indexOf(key)]<=d;}
+  U* get(int key){return panels[head(key)].row(indexOf(key));}
+  void outer(int a,int b,Slice x,Slice y,bool sub=false){
+    if(!x.size||!y.size||a>top||b>cap(a))return;
+    // Trailing terms that cannot fit need neither a multiplication nor storage.
+    if(d<largest)x.trim(d);
+    if(cap(a)-b<largest)y.trim(cap(a)-b);
+    if(!x.size||!y.size)return;
+    (sub?elim:terms)+=U(x.size)*y.size;
+    panels[a].ops.push_back({x.start,y.start,uint16_t(x.size),uint16_t(y.size),b});
+    products++;
+  }
+  void gather(){
+    for(int p=0;p<n;p++){
+      auto& s=rows[p];
+      for(int u=s.birth;u<t;u++){
+        auto& c=s.coeff[u-s.birth];
+        if(c.subtract.maxHead()>=0){
+          auto& x=s.coeff[t-u].x;
+          for(int a=0;a<=min(top,c.subtract.maxHead());a++){
+            auto left=c.subtract.at(a);if(!left.size)continue;
+            for(int b=1;b<=min(cap(a),x.maxHead());b++)outer(a,b,left,x.at(b),true);
+          }
+        }
+        if(c.y.maxHead()<0)continue;
+        for(int q=p?1:t-u;q<=t-u;q++){
+          auto& x=s.coeff[t-u-q].x;
+          if(x.maxHead()<0)continue;
+          auto emit=[&](const Block& small,const Block& large){
+            auto left=small.at(q);
+            auto arbitrary=small.at(0);
+            // Only the seed has an arbitrary X head. Y can have both terms.
+            for(auto part:{left,arbitrary})if(part.size){
+              auto right=large.at(0);
+              if(right.size){
+                // y>2q leaves another arbitrary head, followed by q.
+                outer(0,q,part,right);
+                for(int k=1;k<=min(d,q);k++){
+                  int b=q%k;
+                  outer(k-b,b,part,right);
+                }
+              }
+              for(int k=1;k<=min(d,large.maxHead()-q);k++){
+                int b=q%k;
+                outer(k-b,b,part,large.at(q+k));
+              }
+            }
+          };
+          emit(x,c.y);
+          if(u)emit(c.y,x); // The symmetric seed has only one orientation.
+        }
+      }
+    }
+  }
+  void compute(){
+#ifdef GPU
+    archive.publish();
+#else
+    #pragma omp parallel for schedule(dynamic,1)
+#endif
+    for(int a=0;a<=top;a++){
+      auto& z=panels[a];
+      size_t cells=size_t(n)*z.width;
+#ifdef GPU
+      if(!z.ops.empty()){
+        if(z.buf.size()<cells)z.buf.resize(cells);
+        if(contract(z.ops.data(),z.ops.size(),n,z.width,z.buf.data()))continue;
+        cerr<<"GPU fallback t="<<t<<" a="<<a<<"\n";
+      }
+#endif
+      z.buf.assign(cells,0);
+      // At most one contribution to a cell per outer product. Leave half
+      // the accumulator for one old-pivot and one link update per series.
+      U count=0;
+      for(auto [left,right,height,width,b]:z.ops){
+        auto x=archive.pages[left>>pageBits],y=archive.pages[right>>pageBits];
+        int lo=left&(pageSize-1),ro=right&(pageSize-1);
+        if(count++>=safe/2){
+          for(U& entry:z.buf)entry%=P;
+          count=1;
+        }
+        for(int i=0;i<height;i++){
+          U c=x->value(lo+i);
+          U* dst=z.row(x->id(lo+i))+b*n;
+          for(int j=ro;j<ro+width;j++)dst[y->id(j)]+=c*y->value(j);
+        }
+      }
+    }
+  }
+  void subtract(U* v,int limit,int f,const Block& x){
+    x.visit(limit,[&](int b,int j,int c){v[b*n+j]+=U(f)*c;elim++;});
+  }
+  void process(int key,int stop){
+    int a=head(key),i=indexOf(key),m=cap(a);
+    U* v=get(key);
+    V x,y;
+    // Each coordinate receives at most one product per prior pivot.
+    for(int p=1;p<stop;p++){
+      auto& s=rows[p];
+      if(head(s.pivot)+minimum[indexOf(s.pivot)]>m)continue;
+      int c=v[pos(s.pivot)]%P;
+      if(!c)continue;
+      auto& leading=s.coeff[0].x;
+      subtract(v,m,P-c,leading);
+      if(p<n){
+        s.coeff[t-s.birth].subtract.v.push_back({key,P-c});
+        v[p]+=c;
+      }else{
+        s.links.push_back({key,P-c});
+        y.push_back({a*stride+p,c});
+      }
+    }
+    for(int j=0;j<n;j++)if(minimum[j]<=m){
+      int c=v[j]%P;
+      if(c)y.push_back({a*stride+j,c});
+    }
+    for(int b=1;b<=min(t,m);b++)for(int j=0;j<n;j++)if(v[b*n+j]&&b+minimum[j]<=m){
+      int c=v[b*n+j]%P;
+      if(c)x.push_back({b*stride+j,c});
+    }
+    if(stop<n||!x.empty()){
+      if(stop>=n){
+        auto cost=[](Item u){return head(u.k)+minimum[indexOf(u.k)];};
+        Item pivot=x.back();
+        for(auto u:x)if(cost(u)<cost(pivot))pivot=u;
+        if(stop+1>=stride||4*U(stop+1)>=safe)abort();
+        rows.emplace_back(t,key,pivot.k,inv(pivot.v));
+        y.push_back({a*stride+stop,pivot.v});
+      }
+      auto& s=rows[stop];
+      for(auto& u:x)u.v=mul(u.v,s.scale);
+      auto& series=s.coeff[t-s.birth].x;
+      series.v=move(x);
+      storage+=series.v.size();
+      series.seal();
+    }
+    auto& out=rows[i].coeff[t-rows[i].birth].y.v;
+    out.insert(out.end(),y.begin(),y.end());
+  }
+  void finish(){
+    // Leading coefficients of the same degree form a triangular system.
+    for(int p=1;p<n;p++){
+      auto& s=rows[p];
+      if(live(s.owner))process(s.owner,p);
+      for(auto [key,f]:s.links)if(live(key))
+        subtract(get(key),cap(head(key)),f,s.coeff[t-s.birth].x);
+    }
+    for(int a=0;a<=top;a++)for(int i=0;i<n;i++)
+      if(minimum[i]<=d&&!owners[a*n+i])process(a*stride+i,rows.size());
+    for(auto& s:rows){
+      auto& c=s.coeff[t-s.birth];
+      for(Block* b:{&c.y,&c.subtract}){
+        sort(b->v.begin(),b->v.end(),[](auto l,auto r){return l.k<r.k;});
+        storage+=b->v.size();b->seal();
+      }
+    }
+  }
+};
+void score(){
+  struct Counts {int value[2][2]={};};
+  vector<vector<Counts>> tail(rows.size(),vector<Counts>(N+1));
+  for(int r=0;r<=N;r++){
+    tail[0][r].value[0][r%2]=1;
+    if(r>=2)tail[0][r].value[1][r%2]=1+(r>=3);
+  }
+  auto extend=[&](Counts& out,int r,int h,int j,int f){
+    if(h==1)for(int a=0;a<2;a++)for(int b=0;b<2;b++)
+      out.value[a][b^1]=add(out.value[a][b^1],mul(f,tail[j][r-1].value[a][b]));
+    if(!j&&h==r&&(h==2||h==3))out.value[1][r%2]=add(out.value[1][r%2],f);
+  };
+  for(int r=1;r<=N;r++){
+    for(int i=1;i<int(rows.size())&&rows[i].birth+r<=N;i++)
+      for(int k=0;k<r;k++)
+        rows[i].coeff[k].x.visit(3,[&](int h,int j,int c){extend(tail[i][r],r-k,h,j,c);});
+    Counts out;
+    for(int t=0;t<r;t++)rows[0].coeff[t].y.visit(3,[&](int a,int j,int c){
+      if(a)extend(out,r-t,a,j,c);
+      else for(int h=1;h<=3;h++)extend(out,r-t,h,j,c);
+    });
+    cout<<r<<" "<<mul(2,out.value[0][0])<<" "<<mul(2,out.value[0][1])<<" "<<mul(2,out.value[1][1])<<"\n";
+  }
+}
+void solve(){
+  double start=omp_get_wtime(),g=0,c=0,f=0;
+  rows.emplace_back(0,0,0,1);
+  for(auto b:{&rows[0].coeff[0].x,&rows[0].coeff[0].y}){
+    b->v.push_back({0,1});b->seal();
+  }
+  for(int t=1;t<N;t++){
+    double tm=omp_get_wtime();
+    Layer l(t);l.gather();g+=omp_get_wtime()-tm;
+    tm=omp_get_wtime();l.compute();c+=omp_get_wtime()-tm;
+    tm=omp_get_wtime();l.finish();f+=omp_get_wtime()-tm;
+    if(t%10==0)cerr<<"degree="<<t<<" B="<<rows.size()<<" updates="<<terms+elim
+                    <<" prep="<<g<<" run="<<c<<" finish="<<f<<"\n";
+  }
+  score();
+  if(archive.directory)cerr<<"peak scratch KiB="<<archive.pages.size()*(archive.bytes/1024)<<"\n";
+  rusage u;getrusage(RUSAGE_SELF,&u);
+  cerr<<"N="<<N<<" B="<<rows.size()<<" terms="<<terms<<" elim="<<elim<<" outer="<<products<<" stored="<<storage<<" time="<<omp_get_wtime()-start<<" KiB="<<u.ru_maxrss<<"\n";
+}
+}
+int main(int argc,char** argv){
+  if(argc!=3||string(argv[2])!="forest"||(N=atoi(argv[1]))<1||N>200||getenv("PARITY")){
+    cerr<<"Usage: solver N forest, 1 <= N <= 200\n";return 1;
+  }
+  forest::solve();
+}
+#else
 // A word distribution is sparse in (first part, index in the suffix
 // space). Key 0 denotes epsilon. All pivots have coefficient one.
 // No distribution is reduced against a space of another weight budget
 // or odd count. Suffix spaces only grow until their layer is reached.
-struct Item{int k,v;};
-using V=vector<Item>;
 #include <immintrin.h>
 // Each page encodes up to 256 nonzeros of one letter, aligned on 256 ids.
 // First word = aligned key + (count-1), then (low 8 bits of id, residue).
@@ -42,42 +410,7 @@ constexpr int T=2;
 constexpr int T=0;
 #endif
 using W=uint32_t;
-#ifdef FOREST
-// The ordinary vector lifetime also owns the extent on disk. No names survive
-// an interrupted pass. Preallocate before mapping so ENOSPC is reported here,
-// not as a SIGBUS during elimination. Leave small allocations with malloc.
-const char* const scratch=getenv("FOREST_SCRATCH");
-atomic<size_t> mappedBytes{0},peakMapped{0};
-struct PageAllocator {
-  using value_type=W;
-  template<class> struct rebind {using other=PageAllocator;};
-  static bool backed(size_t n){return scratch && n>=8192;}
-  W* allocate(size_t n){
-    if(!backed(n))return allocator<W>().allocate(n);
-    size_t bytes=n*sizeof(W);
-    int fd=open(scratch,O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
-    if(fd<0){perror(scratch);_exit(1);}
-    int err=posix_fallocate(fd,0,bytes);
-    if(err){errno=err;perror(scratch);_exit(1);}
-    void* p=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
-    if(p==MAP_FAILED){perror("mmap");_exit(1);}
-    close(fd);
-    size_t current=(mappedBytes+=bytes),peak=peakMapped;
-    while(current>peak&&!peakMapped.compare_exchange_weak(peak,current)){}
-    return static_cast<W*>(p);
-  }
-  void deallocate(W* p,size_t n){
-    if(!backed(n))return allocator<W>().deallocate(p,n);
-    if(munmap(p,n*sizeof(W)))abort();
-    mappedBytes-=n*sizeof(W);
-  }
-  bool operator==(const PageAllocator&)const{return true;}
-  bool operator!=(const PageAllocator&)const{return false;}
-};
-using Row=vector<W,PageAllocator>;
-#else
 using Row=vector<W>;
-#endif
 using Ptr=const W*;
 constexpr int L=256;
 inline int len(W h){return (h&255)+1;}
@@ -241,15 +574,6 @@ struct Paths {
   void seed() const;
   void score(int d) const;
 };
-struct Forests {
-  static constexpr int total=0;
-  static int grade(int){return 0;}
-  void seed() const;
-  void score(int d);
-  struct Weights {int even=0,odd=0;};
-  vector<Weights> pending;
-  int freeLast[M]={};
-};
 template<class Boundary>
 void gather(int d,Job jobs[][M],vector<Job*>& Q){
   for(int q=1;q<=N-d;q++)for(int o=0;o<=Boundary::total;o++){
@@ -398,19 +722,6 @@ __attribute__((aligned(64))) U run(const Batch& task){
 }
 // Only residuals with zeros in all old pivot coordinates reach this
 // step. Each (a,o) job owns one distinct destination, B[d-a,total-o-grade(a)].
-#ifdef FOREST
-// A short row chosen as a pivot tends to introduce fewer new entries.
-// Keep the original row index for its partner, including on split CUDA jobs.
-vector<int> orderedRows(const Job& j){
-  vector<int> order;
-  auto weight=[&](int i){
-    return j.rem[i].size()+(j.packed.empty()?0:j.packed[i].nrem);
-  };
-  for(int i=0;i<j.n;i++)if(weight(i))order.push_back(i);
-  stable_sort(order.begin(),order.end(),[&](int i,int k){return weight(i)<weight(k);});
-  return order;
-}
-#endif
 #ifdef GPU
 // Compress the surviving support of a job after eliminating the old pivots.
 // Any fresh row is a linear combination of these inputs. Columns outside
@@ -468,11 +779,7 @@ void compact(Job& j){
   vector<int> piv(key.size(),-1);
   vector<Fresh> fresh;
   vector<U> buf(key.size());
-#ifdef FOREST
-  for(int i:orderedRows(j)){
-#else
   for(int i=0;i<j.n;i++){
-#endif
     auto r=j.packed[i];if(!r.nrem)continue;
     auto p=r.direct+r.words;
     auto& out=j.out[i];
@@ -510,17 +817,6 @@ void compact(Job& j){
 }
 #endif
 void finish(int d,Job& j){
-#ifdef FOREST
-  // All words of Y have head a. If the first and last keys of X also
-  // have head a, every product dies on equality. Omit the whole partner
-  // before it can add pivots. A row containing epsilon cannot pass this test.
-  auto& space=B[d][j.o];
-  for(int i=0;i<j.n;i++)if((space.pivot[i]>>sh)==j.a && int(space.R[i][0]>>sh)==j.a){
-    j.out[i].clear();
-    j.rem[i].clear();
-    if(!j.packed.empty())j.packed[i]={};
-  }
-#endif
 #ifdef GPU
   if(j.pages.empty()&&!j.packed.empty()&&j.n>=256){
     U total=0;for(auto r:j.packed)total+=r.nrem;
@@ -533,11 +829,7 @@ void finish(int d,Job& j){
   vector<U> buf(width);
   vector<V> fresh;
   auto& piv=j.piv;
-#ifdef FOREST
-  for(int i:orderedRows(j)){
-#else
   for(int i=0;i<j.n;i++){
-#endif
     auto& v=j.rem[i];
     Job::Received r;
     if(!j.packed.empty())r=j.packed[i];
@@ -953,8 +1245,6 @@ void update(int d){
     auto& srcrow=src[d][o];
     srcrow.n=B[d][o].size();
     limits[o]=Source::limits(B[d][o].R,srcrow.n);
-    // A pure empty row still needs its partner for forest scoring before activation.
-    if constexpr(Boundary::total==0)for(auto& life:limits[o])life=max(life,1);
   }
 #ifdef GPU
   tasks.d=d;tasks.stop=false;
@@ -1095,74 +1385,6 @@ void Paths::score(int d) const{
   cout<<N-d+1<<" "<<(endpoint?ans:add(ans,ans))<<"\n";
 }
 
-void Forests::seed() const{
-  // Row zero includes the empty word. Half weight cancels the transpose.
-  for(int d=0;d<=N;d++){
-    V all;
-    for(int h=0;h<=d;h++)all.push_back({h<<sh,1});
-    B[d][0].insert(move(all));
-  }
-  V half;
-  for(int h=0;h<=N;h++)half.push_back({h<<sh,(P+1)/2});
-  pack(E[N][0].emplace_back(),half);
-}
-
-int emptyWeight(const Row& row){
-  return !row.empty() && !(row[0]>>sh) ? val(row[1]) : 0;
-}
-
-// Peeling a leading 1 reduces both d and the remaining tail weight by one.
-// The output rank stays fixed. Histories meeting at a suffix id therefore
-// need only the parity of the number of singletons already peeled.
-void Forests::score(int d){
-  vector<Weights> next(B[d-1][0].size());
-  auto extend=[&](Slice slice,Weights weight){
-    for(Ptr p=slice.p;p<slice.p+slice.words;p=nextp(p)){
-      int head=*p>>sh;
-      if(head>3)break;
-      if(!head)continue;
-      for(int j=1;j<=len(*p);j++){
-        int i=(base(*p)&mask)+id(p[j]),c=val(p[j]);
-        if(head==1){
-          next[i].even=add(next[i].even,mul(weight.odd,c));
-          next[i].odd=add(next[i].odd,mul(weight.even,c));
-        }else{
-          // A final 2 needs an odd prefix, a final 3 an even one.
-          // In both cases the total deficit is odd and at least three.
-          int scale=head==2?weight.odd:weight.even;
-          if(scale){
-            int& count=freeLast[N-d+head];
-            count=add(count,mul(mul(scale,c),emptyWeight(B[d-head][0].R[i])));
-          }
-        }
-      }
-    }
-  };
-  const auto& rows=B[d][0].R;
-  if(d==N)pending.push_back({1,0});
-  for(size_t i=0;i<pending.size();i++)if(pending[i].even||pending[i].odd)
-    extend({rows[i].data(),int(rows[i].size())},pending[i]);
-  // New tails start with even prefix parity. A bare 2 cannot score.
-  if(d<N)for(int head:{1,3}){
-    const auto& column=src[d][0].y[head].off;
-    for(size_t i=0;i<column.size();i++)if(column[i].words){
-      int c=emptyWeight(rows[i]);
-      if(c)extend(column[i],{c,0});
-    }
-  }
-  Weights pinned;
-  for(size_t i=0;i<next.size();i++){
-    int c=emptyWeight(B[d-1][0].R[i]);
-    if(c){
-      pinned.even=add(pinned.even,mul(next[i].even,c));
-      pinned.odd=add(pinned.odd,mul(next[i].odd,c));
-    }
-  }
-  pending.swap(next);
-  int r=N-d+1;
-  cout<<r<<" "<<mul(2,pinned.even)<<" "<<mul(2,pinned.odd)<<" "<<mul(2,freeLast[r])<<"\n";
-}
-
 template<class Boundary>
 void solve(Boundary boundary){
   boundary.seed();
@@ -1179,24 +1401,16 @@ void solve(Boundary boundary){
 #endif
   cerr<<"prep "<<tprep<<" run "<<trun<<" finish "<<tfinish<<" old "<<sumold<<" new "<<elim-sumold<<"\n";
   report(N);
-#ifdef FOREST
-  if(scratch)cerr<<"peak scratch KiB="<<peakMapped/1024<<"\n";
-#endif
 }
 int main(int argc,char**argv){
   epoch=omp_get_wtime();
   string mode=argc==3?argv[2]:"";
   if(argc<2 || argc>3 || (N=atoi(argv[1]))<1 || N>200 ||
-     (!mode.empty() && mode!="endpoint" && mode!="forest")){
-    cerr<<"Usage: solver N [endpoint|forest], 1 <= N <= 200\n";return 1;
+     (!mode.empty() && mode!="endpoint")){
+    cerr<<"Usage: solver N [endpoint], 1 <= N <= 200\n";return 1;
   }
   const char* filter=getenv("PARITY");
   if(filter && (!mode.empty() || (string(filter)!="0" && string(filter)!="1")))return 2;
-#ifdef FOREST
-  if(mode!="forest"){cerr<<"This build only accepts forest mode\n";return 2;}
-  solve(Forests{});
-#else
-  if(mode=="forest")solve(Forests{});
-  else solve(Paths{mode=="endpoint",filter?atoi(filter):-1});
-#endif
+  solve(Paths{mode=="endpoint",filter?atoi(filter):-1});
 }
+#endif

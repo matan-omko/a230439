@@ -1,15 +1,97 @@
-// CUDA kernels for solver.cpp -DGPU (see README.md). solver.cpp includes the
-// declarations below with GPU_HEADER defined; nvcc compiles the rest.
+// CUDA kernels for solver.cpp. The host includes only the declarations.
+#include <cstddef>
 #include <cstdint>
+#ifdef FOREST
+namespace forest {
+constexpr int pageBits=20, pageSize=1<<pageBits;
+// Head is implicit in the slice. Keep the value and low id byte together.
+struct Page {
+  uint32_t word[pageSize];
+  uint8_t high[pageSize];
+  int id(int i)const{return (high[i]<<8)|(word[i]>>24);}
+  int value(int i)const{return word[i]&0xffffff;}
+};
+struct Product {
+  uint32_t left,right;
+  uint16_t height,width;
+  int b;
+};
+#if defined(GPU) || !defined(GPU_HEADER)
+void upload(int page,int offset,const Page* src,int count);
+bool contract(const Product* ops,size_t count,int n,int width,unsigned long long* out);
+#endif
+}
+#ifndef GPU_HEADER
+#include <cuda_runtime.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+namespace forest {
+using U=unsigned long long;
+#define CK(expr) do{cudaError_t err=(expr);if(err!=cudaSuccess){fprintf(stderr,"CUDA error line %d: %s\n",__LINE__,cudaGetErrorString(err));abort();}}while(0)
+// Archive pages are immutable once published. Managed pages let the driver
+// evict old coefficients when the full series exceeds the device budget.
+constexpr int pages=1<<(32-pageBits);
+__device__ Page* archive[pages];
+void upload(int page,int offset,const Page* src,int count){
+  static Page* data[pages];
+  if(!data[page]){
+    CK(cudaMallocManaged(&data[page],sizeof(Page)));
+    CK(cudaMemcpyToSymbol(archive,&data[page],sizeof(Page*),page*sizeof(Page*)));
+  }
+  CK(cudaMemcpy(data[page]->word+offset,src->word+offset,count*sizeof(uint32_t),cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(data[page]->high+offset,src->high+offset,count,cudaMemcpyHostToDevice));
+}
+__device__ uint2 entry(const Page* page,int pos){
+  uint32_t x=page->word[pos];
+  return make_uint2((page->high[pos]<<8)|(x>>24),x&0xffffff);
+}
+// One warp per outer product. Each operand belongs to a single archive page.
+// Per-product reduction bounds even a full panel below 2^64.
+__global__ void accumulate(const Product* list,int count,int n,int width,U* out){
+  int k=(blockIdx.x*blockDim.x+threadIdx.x)/32;
+  if(k>=count)return;
+  Product op=list[k];
+  auto x=archive[op.left>>pageBits],y=archive[op.right>>pageBits];
+  unsigned cols=op.width;
+  for(unsigned i=threadIdx.x%32;i<op.height*cols;i+=32){
+    auto l=entry(x,(op.left&(pageSize-1))+i/cols);
+    auto r=entry(y,(op.right&(pageSize-1))+i%cols);
+    U v=U(l.y)*r.y;
+    // For primes near 2^24 one fold leaves fewer than 31 bits.
+    constexpr unsigned gap=(1<<24)-PRIME;
+    if constexpr(gap<128)v=(v&0xffffff)+(v>>24)*gap;
+    else v%=PRIME;
+    atomicAdd(out+l.x*width+op.b*n+r.x,v);
+  }
+}
+bool contract(const Product* ops,size_t count,int n,int width,U* out){
+  constexpr size_t capacity=size_t(256)<<20, batch=1<<21;
+  static Product* list;
+  static U* sums;
+  size_t cells=size_t(n)*width;
+  if(cells>capacity||count>UINT32_MAX)return false;
+  if(!list){
+    CK(cudaMalloc(&list,batch*sizeof(Product)));
+    CK(cudaMalloc(&sums,capacity*sizeof(U)));
+  }
+  CK(cudaMemset(sums,0,cells*sizeof(U)));
+  while(count){
+    int chunk=std::min(batch,count);
+    CK(cudaMemcpy(list,ops,chunk*sizeof(Product),cudaMemcpyHostToDevice));
+    accumulate<<<(chunk+7)/8,256>>>(list,chunk,n,width,sums);
+    CK(cudaGetLastError());
+    ops+=chunk;count-=chunk;
+  }
+  CK(cudaMemcpy(out,sums,cells*sizeof(U),cudaMemcpyDeviceToHost));
+  return true;
+}
+}
+#endif
+#else
 namespace gpu {
 using W=uint32_t;
-// Small forest passes fit much smaller transfer buffers. The host splits
-// oversized jobs using the same capacity as the kernels.
-#ifdef SMALL_FOREST
-constexpr int CAP=24<<20, LINES=30<<20;
-#else
 constexpr int CAP=96<<20, LINES=56<<20;
-#endif
 constexpr int MAXPAGES=16<<20, MAXS=4096, MAXB=65;
 constexpr int FAN=16;
 struct Stripe { int lo,width,base,offset,id; };
@@ -467,4 +549,5 @@ int done(W* p){
   return p[0];
 }
 }
+#endif
 #endif

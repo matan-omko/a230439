@@ -43,21 +43,19 @@ def build(name, srcs, *flags, cc=('g++', '-march=native', *WARNINGS)):
     return exe
 
 
-def solver(p, gpu, forest_budget=0):
-    small = gpu and 0 < forest_budget <= 120
+def solver(p, gpu, forest=False):
     flags = [f'-DPRIME={p}']
-    if forest_budget:
+    if forest:
         flags.append('-DFOREST')
-    if small:
-        flags.append('-DSMALL_FOREST')
-    tag = str(p) + ('-small' if small else '-forest' if forest_budget else '')
+    tag = str(p) + ('-forest' if forest else '')
+    sources = ['solver.cpp', 'gpu.cu'] if gpu or forest else ['solver.cpp']
     if not gpu:
-        return build(f'solver-{tag}', ['solver.cpp'], '-fopenmp', *flags)
+        return build(f'solver-{tag}', sources, '-fopenmp', *flags)
     nvcc = shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'
     lib = Path(nvcc).resolve().parent.parent / 'lib64'
     obj = build(f'gpu-{tag}.o', ['gpu.cu'], '-c', *flags, cc=(
         nvcc, '-arch=native', '-Werror', 'all-warnings', '-Xcompiler=' + ','.join(WARNINGS)))
-    return build(f'solver-gpu-{tag}', ['solver.cpp', 'gpu.cu'], '-fopenmp', *flags, '-DGPU',
+    return build(f'solver-gpu-{tag}', sources, '-fopenmp', *flags, '-DGPU',
                  str(obj), f'-L{lib}', f'-Wl,-rpath,{lib}', '-lcudart')
 
 
@@ -93,7 +91,7 @@ def residues(N, p, forest, gpu):
         budgets = (int(f.name.split('.')[0]) for f in CACHE.glob('*' + suffix))
         budget = min((m for m in budgets if m >= N), default=N)
         name = f'{budget}{suffix}'
-        return run(name, lambda: [solver(p, gpu, budget if forest else 0), str(budget), *args],
+        return run(name, lambda: [solver(p, gpu, forest), str(budget), *args],
                    N, env)[1:]
 
     if forest:
@@ -287,7 +285,13 @@ def counts(kind, N, gpu=False, direct=False):
 
 
 def test(gpu):
-    # Small counts from the Lie definition (paper, section 07), including D2 and D3.
+    # The cold rank-32 test needs two primes per kernel. Build independently.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        builds = [pool.submit(solver, p, gpu, forest) for p in primes(2) for forest in (False, True)]
+        for build_job in builds:
+            build_job.result()
+    # Independent small-rank checks from the Lie definition (paper, section 07), including D2 and D3.
     for kind, small in {'A': [1, 2, 6, 14], 'B': [2, 4, 10, 22],
                         'C': [2, 4, 10, 22], 'D': [4, 14, 22]}.items():
         start = 2 if kind == 'D' else 1
