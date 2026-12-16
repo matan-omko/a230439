@@ -348,27 +348,45 @@ struct Layer {
   }
 };
 void score(){
-  struct Counts {int value[2][2]={};};
-  vector<vector<Counts>> tail(rows.size(),vector<Counts>(N+1));
+  // Channels are pinned even/odd, then free-last even/odd. Keep suffix
+  // ids contiguous for each remaining weight, as in the archive slices.
+  struct Counts {unsigned v[4]={};};
+  vector<vector<Counts>> tail(N+1,vector<Counts>(rows.size()));
   for(int r=0;r<=N;r++){
-    tail[0][r].value[0][r%2]=1;
-    if(r>=2)tail[0][r].value[1][r%2]=1+(r>=3);
+    tail[r][0].v[r%2]=1;
+    if(r>=2)tail[r][0].v[2+r%2]=1+(r>=3);
   }
-  auto extend=[&](Counts& out,int r,int h,int j,int f){
-    if(h==1)for(int a=0;a<2;a++)for(int b=0;b<2;b++)
-      out.value[a][b^1]=add(out.value[a][b^1],mul(f,tail[j][r-1].value[a][b]));
-    if(!j&&h==r&&(h==2||h==3))out.value[1][r%2]=add(out.value[1][r%2],f);
-  };
   for(int r=1;r<=N;r++){
-    for(int i=1;i<int(rows.size())&&rows[i].birth+r<=N;i++)
-      for(int k=0;k<r;k++)
-        rows[i].coeff[k].x.visit(r-k<=3?r-k:1,[&](int h,int j,int c){extend(tail[i][r],r-k,h,j,c);});
-    Counts out;
-    for(int t=0;t<r;t++)rows[0].coeff[t].y.visit(r-t<=3?r-t:1,[&](int a,int j,int c){
-      if(a)extend(out,r-t,a,j,c);
-      else for(int h=1;h<=3;h++)extend(out,r-t,h,j,c);
-    });
-    cout<<r<<" "<<mul(2,out.value[0][0])<<" "<<mul(2,out.value[0][1])<<" "<<mul(2,out.value[1][1])<<"\n";
+    for(int i=0;i<int(rows.size())&&rows[i].birth+r<=N;i++){
+      U sums[4]={},count=0;
+      for(int k=0;k<r;k++){
+        const auto& c=rows[i].coeff[k];
+        const Block& block=i?c.x:c.y;
+        if(block.off.empty())continue;
+        // A singleton flips parity. Head zero includes a singleton
+        // and also each possible last letter, 2 or 3, exactly once.
+        int left=r-k;
+        const auto& prev=tail[left-1];
+        int len=block.off[min(1,block.maxHead())+1];
+        if(count+len+2>=safe){
+          for(auto& s:sums)s%=P;
+          count=0;
+        }
+        count+=len+2;
+        block.visit(1,[&](int,int j,U f){
+          for(int h=0;h<4;h++)sums[h^1]+=f*prev[j].v[h];
+        });
+        if(left==2||left==3){
+          auto page=archive.pages[block.start>>pageBits];
+          for(int h:{0,left})if(h<=block.maxHead()&&block.off[h]<block.off[h+1]){
+            int at=(block.start&(pageSize-1))+block.off[h];
+            if(!page->id(at))sums[2+left%2]+=page->value(at);
+          }
+        }
+      }
+      if(i)for(int h=0;h<4;h++)tail[r][i].v[h]=sums[h]%P;
+      else cout<<r<<" "<<mul(2,sums[0]%P)<<" "<<mul(2,sums[1]%P)<<" "<<mul(2,sums[3]%P)<<"\n";
+    }
   }
 }
 void solve(){
