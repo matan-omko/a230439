@@ -218,7 +218,7 @@ def interval(tables, values, n, forest):
 
 
 def reference(kind):
-    filename = {'A': 'values.csv', 'D': 'values-D.csv'}.get(kind, 'values-B.csv')
+    filename = {'A': 'values.csv', 'D': 'values-D.csv'}.get(kind, 'values-BC.csv')
     with (DATA / filename).open(newline='') as f:
         rows = csv.reader(f)
         next(rows)

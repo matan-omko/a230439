@@ -28,6 +28,8 @@ cd lean && lake exe cache get && lake build && lake env lean Audit.lean
 
 `lake build` now includes the B/C/D modules; `lake build IndexOne.Asymptotics IndexOne.Pole` checks type A alone. `Audit.lean` prints the axioms of the A, B, C, D main theorems; expected `[propext, Classical.choice, Quot.sound]`.
 
-## Next
+## Exact values
 
-A unified runner for $F_B$, $F_C$, $F_D$ in `code/` (to reproduce the tables, up to $r=100$+), and a brute-force check through $r=8$.
+`python3 code/a230439.py --type {A,B,C,D} N [--gpu]` prints exact $F_X(1..N)$; `python3 code/a230439.py --test` checks all four types against `data/` (see `code/README.md` for the boundary policies and the renewal-interval certificate: 7 primes for B/C/D at $r=200$). One set of passes serves B, C and D.
+
+Not yet run: the rank-8 brute-force check against the Lie definition, and any $r>100$. At $r=200$ the B/C/D passes are projected at 68–285 GiB RAM, beyond a laptop.
