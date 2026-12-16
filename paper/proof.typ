@@ -4,11 +4,11 @@
 #let quiet = rgb("#465c6a")
 #let rule = rgb("#c4d4d4")
 #let pale = rgb("#edf6f4")
-#set document(title: "Index-one pairs of compositions", author: "Mathematical proof and Lean 4 formalization")
+#set document(title: "Frobenius seaweeds in the four classical families", author: "Matan Sokolovsky")
 #set page(paper: "a4", margin: (top: 21mm, left: 22mm, right: 22mm, bottom: 22mm),
   header: [
     #set text(font: "DejaVu Sans", size: 8pt, weight: 600, fill: teal)
-    INDEX-ONE PAIRS OF COMPOSITIONS #h(1fr) ENUMERATION
+    FROBENIUS SEAWEEDS #h(1fr) TYPES A, B, C, D
     #v(-3pt)
     #line(length: 100%, stroke: 0.5pt + rule)
   ],
@@ -42,80 +42,176 @@
   #v(7pt)
   #heading(level: 1, title)
 ]
-#section[01   /   THE RESULT][Index-one pairs of compositions]
+#let ind = math.op("ind")
+#let codim = math.op("codim")
+#let rk = math.op("rank")
+#let q = math.frak("q")
+#let p = math.frak("p")
+#let g = math.frak("g")
 
-Let $F(n)$ count ordered pairs of compositions of $n$ for which the product of the two block reversals is a single cycle. We count fixed points as cycles, so $F(1)=1$. The key is to split the diagram where consecutive gaps carry cuts in opposite rows. These splits give an exact generating function with a simple dominant pole.
+#section[01   /   THE RESULT][Frobenius seaweeds in the four classical families]
+
+#text(font: "DejaVu Sans", size: 9.5pt, fill: quiet)[Matan Sokolovsky]
+#v(4pt)
+
+A Lie algebra $q$ is *Frobenius* if some functional $f in q^*$ makes the form $B_f (x,y) = f([x,y])$ nondegenerate. More generally its *index* is $ind q = min_(f in q^*) dim ker B_f$. Fix a split simple Lie algebra $g$ of rank $r$ with Cartan subalgebra $frak(h)$ and simple roots $Pi$. Every ordered pair $S,T subset.eq Pi$ gives the *standard seaweed* $q(S,T) = p_S inter p_T^-$, the intersection of the standard upper parabolic of $S$ with the standard lower parabolic of $T$. Let
+$ N_X (r) = \#{(S,T) : q(S,T) "is Frobenius"} $
+for $g$ of type $X_r$, $X in {A,B,C,D}$. In type A these are the block-triangular intersections in $frak(s l)_(r+1)$, and $N_A (r) = F(r+1)$ is #link("https://oeis.org/A230439")[OEIS A230439]: the number of ordered pairs of compositions of $n=r+1$ for which the product of the two block reversals is a single cycle. The first values are
+$ F(1), F(2), dots = 1, 2, 6, 14, 34, 68, 150, 296, 586, 1140, dots $
+We use $N_A (0) = 1$, $N_B (0) = N_C (0) = 0$, $N_D (0) = N_D (1) = 0$, and $D_2 = A_1 times A_1$.
 
 #callout[
-  *Theorem.* For the explicit series $E$ and $M$ defined on page 2, there is a unique positive solution $rho$ of $M(rho)=1$. Set
-  $ lambda = 1/rho, quad c = (2 E(rho)^2)/(M'(rho)) > 0. $
-  There are constants $C >= 0$ and $0 < theta < 1$ such that for every $n >= 1$,
-  $ abs(F(n)/lambda^n - c) <= C theta^n. $
-  In particular $F(n) tilde.op c lambda^n$, and both $F(n)^(1/n)$ and $F(n+1)/F(n)$ tend to $lambda$. The generating function has no other singularity on $abs(z) = rho$.
+  *Theorem.* There are power series $E, M$ (from type A) and, for each $X$, power series $H_X, L_X$ with nonnegative integer coefficients, all convergent at $z = 50\/87$, such that
+  $ sum_(r >= 0) N_X (r) z^r = H_X (z) + (2 L_X (z) E(z))/(1 - M(z)). $
+  The equation $M(rho)=1$ has a unique positive root, and $lambda = 1\/rho$ satisfies $1.748648520 < lambda < 1.7486485248$. There are $R > rho$, $0 < theta < 1$ and $B >= 0$ such that for all four families and all $r >= 0$,
+  $ abs(N_X (r) \/ lambda^r - C_X) <= B theta^r, quad C_X = (2 L_X (rho) E(rho))/(rho M'(rho)) > 0, $
+  and $sum_r N_X (r) z^r - C_X \/ (1 - z\/rho)$ is analytic on $abs(z) < R$. Moreover $N_B = N_C$ term by term, and
+  $ lim_(r -> oo) N_X (r) / N_Y (r) = L_X (rho) / L_Y (rho). $
 ]
 
-== From permutations to paths
+So all four families grow at the same rate $lambda approx 1.74864852$, with a simple dominant pole, no polynomial factor and an exponentially small relative error. Only the prefactor depends on the family, through one terminal series $L_X$. In type A, $H_A = G$ and $L_A = E$, and the theorem reads $F(n) = c lambda^n (1 + O(theta^n))$ with $c = rho C_A = 2 E(rho)^2 \/ M'(rho)$.
 
-Write the two rows as $A$ and $B$. For every block $[s,e]$, its reversal sends $i$ to $s+e-i$. Draw one edge for each transposition, keeping parallel edges from the two rows separate. Every component is an alternating path or an alternating even cycle. An isolated vertex counts as a path. On a path the product moves two steps at a time, turning at the ends to visit every vertex in one orbit. On a cycle it has two orbits, one on each parity class. Thus a pair is counted precisely when the graph is a single path.
+Everything in the theorem except the eight-decimal interval for $lambda$ is proved in Lean 4 with Mathlib, starting from the matrix Lie algebras. Lean proves $lambda > 1.74$; the sharper interval is a separate certified integer computation (Section 06). Exact values are tabulated to $n = 200$ in type A and to rank 80 in types B, C and D (Section 07).
 
-Each odd block gives one fixed point of its reversal. A single path therefore has exactly two odd blocks in total, counting both fixed points at an isolated vertex. A common internal cut is impossible because both permutations would preserve a proper initial interval.
+== Background
 
-#align(center, image("joint.pdf", width: 93%))
-#small[*A split at vertex 5.* The upper row is $(1,4,4)$ and the lower row is $(4,4,1)$. The two orange cut marks adjacent to 5 separate the paths $1,4,3,2,5$ and $5,8,7,6,9$. Their shared vertex is counted once.]
+Seaweed (biparabolic) subalgebras were introduced by Dergachev and Kirillov, who computed the index in type A by a meander graph [DK]. Panyushev gave an inductive reduction of the index [Pa]. The general index formula in terms of Kostant cascades was conjectured by Tauvel and Yu [TY] and proved by Joseph [Jo]. Panyushev and Yakimova described the meander graphs in types C and D, and showed that types B and C have equal indices on corresponding pairs [PY1, PY2]; see also [CHM, DY]. Our contribution is the common renewal structure, its asymptotic consequences for all four families, exact counts, and a complete formal proof from the matrix definitions. We make no priority claim for the index formula or the meander criteria. A 2016 record lists a talk by Elashvili on the asymptotics of type C counts [El], and the type A growth rate was anticipated numerically [Ji]; we know of no earlier proof of these asymptotics.
 
-#pagebreak()
-#section[02   /   DECOMPOSITION][The first joint gives a renewal equation]
+#v(14pt)
+#section[02   /   DEFINITIONS][Matrix models and the index]
 
-Encode a pair on $k+1$ vertices by a word of length $k$. The letter at position $i$ is $A$, $B$ or $0$ according as the gap after $i$ contains an upper cut, a lower cut or no cut. Call a word *admissible* if the diagram is a single path. A *joint* is a boundary between consecutive letters in the pattern $A B$ or $B A$. A word is *irreducible* if it has no joint.
-
-== Why splitting works in both directions
-
-Suppose the letters at $j-1,j$ are $B,A$. Restrict to vertices $1,dots,j$ and $j,dots,k+1$. In the left piece the last lower block becomes a singleton. In the right piece the first upper block becomes a singleton. Every original edge is retained in exactly one piece. The two edge sets meet only at vertex $j$, which has degree at most one in each piece. Consequently their union is a single path exactly when each piece is a single path. The converse glues the two singleton ends at $j$ and recovers the original cuts.
-
-The split is ordinary concatenation of the gap words. In particular lengths add, and no joint internal to either piece changes. This makes the split at the *first* joint unique.
-
-== The four auxiliary series
-
-Use weight $z^k$ throughout. Let $W(z)=sum_(k>=0) F(k+1) z^k$. The following series count only admissible words. A condition on a first or last letter excludes the empty word.
+Work over a field $K$ of characteristic zero. A *row* of rank $r$ is a Boolean word of length $r$; a true letter marks an *omitted* simple root. A pair of rows $(a,b)$ gives $q = p_a inter p_b^-$, where $p_a$ contains the Borel subalgebra and the negative root spaces generated by the selected roots of $a$, and $p_b^-$ is defined symmetrically. There are $4^r$ pairs.
 
 #block(above: 9pt, below: 9pt)[
-  #set text(size: 11pt)
-  #table(columns: (16%, 84%), inset: (x: 7pt, y: 5pt), stroke: (x: none, y: 0.45pt + rule),
-    align: (center, left),
-    [$G$], [Irreducible words, including the empty word.],
-    [$V$], [All words beginning with $A$.],
-    [$E$], [Irreducible words beginning with $A$.],
-    [$M$], [Irreducible words beginning with $A$ and ending with $A$ or $B$.])
+  #set text(size: 10.8pt)
+  #table(columns: (12%, 30%, 58%), inset: (x: 6pt, y: 5pt), stroke: (x: none, y: 0.45pt + rule),
+    align: (center, left, left),
+    [*Type*], [*Algebra*], [*Matrix model of $q(a,b)$*],
+    [$A_r$], [$frak(s l)_(r+1)$], [trace zero, upper block-triangular for the composition of $a$, lower block-triangular for that of $b$],
+    [$B_r$], [$frak(s o)_(2r+1)$], [$x^top J + J x = 0$ with $J$ antidiagonal symmetric, preserving two coordinate flags],
+    [$C_r$], [$frak(s p)_(2r)$], [the same with $J$ antidiagonal alternating],
+    [$D_r$], [$frak(s o)_(2r)$], [the same with $J$ symmetric; the fork roots $alpha_(r-1), alpha_r$ handled together])
 ]
 
-Reflection reverses a word, and exchanging the rows interchanges $A$ and $B$. Both preserve admissibility and irreducibility. For $W$, an irreducible prefix ending at the first joint has two possible last letters, each contributing $E$. The suffix must start in the other row and contributes $V$. For $V$, the prefix must also start with $A$, so its contribution is $M$. Hence
-$ W = G+2 E V, quad V = E+M V. $
-Since $M(0)=0$, these are formal power series identities and give
+In type A the omitted roots of a row are the cuts of a composition of $n = r+1$; block $k$ of the upper row allows entries $(i,j)$ with $i$ in an earlier or the same block as $j$. In types B, C, D omitting root $k$ (one-based, $k < r$ outside the fork) makes the flag contain the span of the first $k$ coordinates, and the opposite flag uses reflected coordinates. In D, neither fork omission adds a terminal space, both add the space of dimension $r-1$, and exactly one adds a maximal isotropic space of dimension $r$, exchanging the last coordinate with its mirror for the root $e_(r-1) + e_r$.
+
+== The cascade formula
+
+For a set $A$ of simple roots let $U_A$ be the span, in the real span of the roots, of the *Kostant cascade* of the subsystem generated by $A$: take the highest root of each connected component, discard all roots not orthogonal to it, and recurse. Write $U = U_S$ and $V = U_T$.
+
 #callout[
-  $ sum_(n>=1) F(n) z^n = z W(z) = z G(z) + (2 z E(z)^2)/(1-M(z)). $
+  *Index formula* (Tauvel–Yu, Joseph). $ ind q(S,T) = codim(U + V) + dim(U inter V). $
+  In particular $q(S,T)$ is Frobenius exactly when $U$ and $V$ are complementary.
 ]
-To evaluate any coefficient of $G$, $E$ or $M$, enumerate the ternary words of the requested length with no joint and test a single product orbit. For example the word $A 0 0 B$ contributes once to each of the three series in degree 4. The next step bounds the growth of all three series at once.
 
-#pagebreak()
-#section[03   /   THE EXPONENTIAL GAP][Counting words without a joint]
+The concrete spans are as follows, in coordinates $e_1, dots, e_r$ (in type A, in the sum-zero hyperplane of $RR^n$ spanned by $e_1, dots, e_n$).
 
-Scan the word from left to right, tracking in each row the parity of the length of the current block *if it ended at the next gap*. Both parities start odd. A cut charges one unit if the block it closes is odd and resets that row's parity to odd. Without a cut, the parity toggles. At the end, count the two final blocks as well.
+- A block $[s,t]$ of a row, with reversal $sigma(i) = s+t-i$, contributes its *arcs* $e_i - e_(sigma(i))$ for $i < sigma(i)$.
+- In B and C a row whose last selected roots form a tail $B_k$ or $C_k$ on the last $k$ coordinates contributes all $k$ coordinate vectors: the cascade of $C_k$ is ${2 e_i}$, and that of $B_k$ is $e_i plus.minus e_(i+1)$ on successive pairs, with $e_k$ for odd $k$. Hence *B and C have the same spans, and the same index, on every pair.*
+- In D a tail $D_t$ ($t >= 2$) contributes $e_i plus.minus e_(i+1)$ on successive pairs, hence the first $2 floor(t\/2)$ tail coordinates. For odd $t$ the last coordinate stays free.
 
-== Two gaps at a time
+#v(14pt)
+#section[03   /   THE INDEX][The index formula via cascades]
 
-In two successive positions an irreducible word has at most seven possible patterns,
-$ 0 0, quad A 0, quad 0 A, quad B 0, quad 0 B, quad A A, quad B B. $
-For any two incoming parities, exactly three patterns cost zero. They are the empty pattern and one placement of a single cut for each row, at the position where the block would be even. Cutting twice in one row closes a singleton on the second cut.
+The formula is a known theorem [TY, Jo]; we only claim a formal proof. The argument used in Lean is elementary and avoids orbit classification and semi-invariants. We sketch it for $q = frak(n)_S^+ plus.o frak(h) plus.o frak(n)_T^-$ of dimension $n$, with $a = dim U$, $b = dim V$ and $c = dim(U + V)$. Let $w_A$ be the longest Weyl element of the subsystem of $A$, and put $delta = r + a + b - 2c$.
 
-Let $N(k,j)$ be the maximum, over both incoming parities, of the number of irreducible words on $k$ gaps with at most $j$ odd blocks remaining in the budget. Ignoring restrictions between pairs of gaps gives
-$ N(k+2,j) <= 3 N(k,j) + 4 N(k,j-1), quad N(k,-1)=0. $
-A simultaneous induction on $k$, with $j>=0$ arbitrary, yields
-$ N(k,j) <= 3^(floor(k/2)+1) (k+1)^j. $
-Indeed the cases $k=0,1$ are immediate. For $j=0$ only the first term contributes. For $j>=1$ use $3(k+1)^j+4(k+1)^(j-1) <= 3(k+3)^j$. Thus $G,E,M$ are all analytic for $abs(z) < 1/sqrt(3)$ by taking $j=2$.
+*1. Cascades and reflections.* The cascade roots are mutually orthogonal and the product of their reflections is $w_A$. In Euclidean coordinates $w_A = 1 - 2 P_A$, with $P_A$ the orthogonal projection onto $U_A$. Hence
+$ ker(w_S - w_T) = (U inter V) plus.o (U^perp inter V^perp), quad dim ker(w_S - w_T) = delta = codim(U+V) + dim(U inter V). $
+
+*2. Upper bound.* Choose root vectors $e_alpha$ and set $f_t (e_beta) = t^(abs("ht" beta))$ on the signed cascade roots of $frak(n)_S^+$ and $frak(n)_T^-$, and zero elsewhere. After rescaling each root input by $t^(-abs("ht" alpha))$, the Kirillov matrix converges as $t -> oo$: mixed-sign entries vanish, each noncascade root pairs with a unique partner of the same sign into an invertible $2 times 2$ block, and the Cartan meets the cascade roots in a block of rank $c$. The limit has rank $n - delta$, so $ind q <= delta$.
+
+*3. The doubled Levi.* Let $frak(d) = frak(l)_S plus.o frak(l)_T$, with the difference of the two invariant forms. The two projections embed $q$ in $frak(d)$ as a Lagrangian subalgebra, since $dim frak(d) = 2n$ and the form vanishes on the image. Then $frak(d) \/ q tilde.equiv q^*$, and for $x in frak(d)$ the map $pi compose op("ad")(x)|_q$ is the Kirillov map of $f_x = ⟨ x, dot ⟩$. Every functional arises this way.
+
+*4. One transformation.* Let $W$ be the product of the cascade reflection representatives in both Levis, and choose an integral grading element $h$ with $W h = -h$, positive on $X = frak(n)_S^+ plus.o frak(n)_T^-$ and negative on $Y = frak(n)_S^- plus.o frak(n)_T^+$. For $g = exp((log s) op("ad") h) W$ with suitable $s > 0$,
+$ q + g q + frak(a) = frak(d), quad U_0 = q inter g q subset.eq frak(a), quad dim U_0 = delta, $
+where $frak(a)$ is the doubled Cartan: the root parts of $q$ and $g q$ are complementary graphs, and on $frak(a)$ the obstruction is $ker(w_S - w_T)$.
+
+*5. Differentiation.* Let $k = n - delta + 1$ and consider the $k$-minors of $pi Z|_q$ as polynomials in an endomorphism $Z$ of $frak(d)$. Left and right derivatives along $op("ad") x$ satisfy $[L_x, L_y] = -L_([x,y])$, $[L_x, R_y] = 0$ and $L_(g x) = R_x$ at $g$. Sorting the letters of any derivative word into $q$, $g q$ and $frak(a)$ shows that all derivatives of all these minors vanish at $Z = g$. Analyticity transports the vanishing to $exp(t op("ad") x)$ for every $x in frak(d)$, and the coefficient of $t^k$ is a $k$-minor of $pi compose op("ad")(x)|_q$. Hence every Kirillov rank is at most $n - delta$, and $ind q >= delta$.
+
+*6. Fields.* The proof runs over $RR$. The structure constants in the matrix bases are rational, and a generic-rank argument moves the index to $QQ$ and then to every field of characteristic zero.
+
+#small[In Lean the type A proof works with literal matrix units and block reversals (`LineUpper`, `LineLower`), and the B, C, D proof with the antidiagonal forms and coordinate flags (`BCDUpper`, `BCDLower`). The final statements are `Standard.matrix_index` and `Standard.rank_formula`; the latter identifies the index with $dim q$ minus the maximal rank of $(f([b_i, b_j]))_(i j)$ in any basis.]
+
+#v(14pt)
+#section[04   /   COMBINATORIAL MODELS][Paths, pinned forests and the fork]
+
+With the spans of Section 02, Frobenius means that the arcs of both rows, together with the tail coordinates, form a basis of the coordinate space. Draw the arcs as edges on vertices $1, dots, r$ (on $1, dots, n$ in type A), keeping parallel edges from the two rows separate. Every vertex lies on at most one arc per row, so components are paths or even cycles. A cycle gives dependent differences, and the differences on a tree with $v$ vertices span a space of dimension $v - 1$.
+
+== Type A: a single meander path
+
+The differences must span the $(n-1)$-dimensional sum-zero space, so the graph is a spanning tree, hence a single path. On a path the product $sigma_a sigma_b$ of the two block reversals moves two steps at a time and turns at the ends, so it has one orbit; on a cycle it has two. This recovers the Dergachev–Kirillov criterion: $(a,b)$ is counted by $F(n)$ exactly when $sigma_a sigma_b$ is an $n$-cycle (fixed points count as cycles, so $F(1) = 1$). A single path has exactly two odd blocks, and a common internal cut is impossible.
+
+#align(center, image("joint.pdf", width: 93%))
+#small[*A joint at vertex 5.* The upper row is $(1,4,4)$ and the lower row is $(4,4,1)$. The two orange cut marks adjacent to 5 separate the paths $1,4,3,2,5$ and $5,8,7,6,9$. Their shared vertex is counted once.]
+
+== Types B and C: forests with pins
+
+In each row the omitted roots among $alpha_1, dots, alpha_(r-1)$ are block endpoints. If $alpha_r$ is omitted the row is *full*, a composition of $r$; otherwise it is *short*, a composition of some $m < r$ followed by a tail of length $k = r - m$ whose coordinates are *pins*. Two full rows span only differences, and two short rows share the pin $e_r$, so exactly one row is short. With $r$ vectors on $r$ vertices the graph is a forest and each component needs exactly one pin:
+
+#callout[
+  *B/C criterion.* $q$ is Frobenius iff exactly one row is short and every component of the arc graph on $1, dots, r$ is a path containing exactly one of the $k$ pins.
+]
+
+By the remark in Section 02 the criterion, and therefore the index of every pair, is the same in B and C [PY1]. A forest has exactly $k$ odd parts.
+
+== Type D: the fork rule and crossings
+
+The omitted roots among $alpha_1, dots, alpha_(r-2)$ are block endpoints. If neither fork root $alpha_(r-1) = e_(r-1) - e_r$, $alpha_r = e_(r-1) + e_r$ is selected, the row ends with blocks at $r-1$ and $r$; if exactly one is selected it ends at $r$, and selecting only $alpha_r$ flips the sign of $e_r$, turning the arc at $r$ into a sum. These are full rows; a full composition ending in a part of size at least two arises twice. If both fork roots are selected the row is short with tail $D_t$, $t = r - m >= 2$, pinning the first $2 floor(t\/2)$ tail vertices; for odd $t$ the vertex $r$ is free.
+
+Two short rows share the pin $r-1$. With one short row the criterion is that of B/C with the pins above: sign changes along a path turn sums into differences. With two full rows there are no pins and the graph must be a single cycle whose signs are inconsistent, which forces all parts even and opposite fork choices. Halving all parts turns such a cycle into a type A path on $r\/2$ vertices, so these *crossings* number
+$ X(r) = [2 | r, r > 0] dot 2 F(r\/2), quad sum_r X(r) z^r = 2 z^2 N_A (z^2). $
+
+#v(14pt)
+#section[05   /   RENEWAL][One kernel for all four families]
+
+Encode a pair by a ternary word over ${0, A, B}$: the letter at position $i$ records whether a block of the upper row, of the lower row or of neither ends there. In type A the word has length $n - 1 = r$ (the internal gaps); in B, C, D it has length $r$ and includes the full row's endpoint. A *joint* is a pair of consecutive letters $A B$ or $B A$; in D only joints within the first $m$ letters are *eligible*. A word is *joint-free* if it has no eligible joint.
+
+== Splitting at a joint
+
+Suppose letters $j-1, j$ are $B, A$. Restrict to the vertices $1, dots, j$ and $j, dots$. In the left piece the last lower block becomes a singleton, in the right piece the first upper block does. Every edge is kept exactly once, and the pieces share only vertex $j$, which has degree at most one in each. Since $j - 1 <= m$, no pin lies left of $j$ (in type A the whole graph is one path), so every vertex of the left piece must reach $j$: the left piece is a single type A path, and the right piece satisfies the same criterion as the whole. Conversely any such path and terminal piece glue back. Splitting at the *last* eligible joint is unique and leaves a joint-free terminal piece.
+
+== The series
+
+Give a type A word of length $k$ weight $z^k$ and a B, C or D word of rank $r$ weight $z^r$. All series below count admissible words only.
+
+#block(above: 9pt, below: 9pt)[
+  #set text(size: 10.8pt)
+  #table(columns: (14%, 86%), inset: (x: 7pt, y: 5pt), stroke: (x: none, y: 0.45pt + rule),
+    align: (center, left),
+    [$G$], [Joint-free type A paths, including the empty word.],
+    [$E$], [Joint-free type A paths beginning with $A$.],
+    [$M$], [Joint-free type A paths beginning with $A$ and ending with $A$ or $B$.],
+    [$V$], [All type A paths beginning with $A$; splitting at the first joint gives $V = E + M V$.],
+    [$H_X$], [Joint-free terminal configurations of type $X$: $H_A = G$; in D, with sign multiplicity and including the crossings.],
+    [$L_X$], [Joint-free terminals beginning with a specified cut colour (in D, with positive short endpoint): $L_A = E$.])
+]
+
+Row exchange swaps the two colours, and reflection identifies left pieces ending in a prescribed cut with paths counted by $V$. Hence, as formal power series,
+#callout[
+  $ N_X (z) = H_X (z) + 2 L_X (z) V(z) = H_X (z) + (2 L_X (z) E(z))/(1 - M(z)). $
+]
+For type A this is the first-joint split $sum_(n >= 1) F(n) z^n = z G(z) + 2 z E(z)^2 \/ (1 - M(z))$. Eliminating the common kernel $E\/(1-M)$ gives the *comparison identity*, which involves no division:
+$ L_Y (N_X - H_X) = L_X (N_Y - H_Y). $
+At rank 4 the four counts are $34, 22, 22, 22$ and at rank 5 they are $68, 52, 52, 56$, so only B and C coincide.
+
+#v(14pt)
+#section[06   /   ANALYSIS][The common simple pole]
+
+== Growth of the joint-free series
+
+Scan a type A word, tracking in each row the parity of the current block if it ended at the next gap. In two successive positions a joint-free word has at most seven patterns, and for any incoming parities exactly three of them close no odd block. With at most $j$ odd blocks left, the number $N(k,j)$ of joint-free words on $k$ gaps satisfies $N(k+2, j) <= 3 N(k,j) + 4 N(k, j-1)$, and induction gives
+$ N(k,j) <= 3^(floor(k\/2)+1) (k+1)^j. $
+Paths have two odd blocks, so $G, E, M$ converge for $abs(z) < 1\/sqrt(3)$.
+
+For a terminal piece let $h$ be the number of odd blocks completed through the short endpoint, with current row endpoints $a <= b$. A path with two permanently open ends could never reach a pin, so
+$ h <= b - a . $
+After sixteen odd blocks every colour change therefore has distance at least sixteen. Encode the word by a type A prefix up to the sixteenth odd block (budget 18), a script of skips and cuts priced by distance, and a few bits for the tail, which past the short endpoint consists of singletons except possibly a last block of size 2 or 3 in D. Counting scripts by $S(t) = 1 + 3 S(t-2) + S(t-16) + S(t-17)$ gives, with $q = 26\/15$,
+$ 0 <= L_X (r) <= H_X (r) <= 36002 thin q^r (r+1)^(20). $
+Since $q dot 50\/87 < 1$, all series converge absolutely at $50\/87$.
 
 == A finite certificate places the root
 
-Let $M_k = [z^k] M(z)$. The following are lower bounds $t_k <= M_k$. Every witness is a word beginning with $A$ and ending in a cut. There is no need to certify completeness.
+Let $t_k <= M_k = [z^k] M$ be the following lower bounds, each given by explicit witness words.
 
 #block(above: 8pt, below: 8pt)[
   #set text(size: 10.8pt)
@@ -127,89 +223,132 @@ Let $M_k = [z^k] M(z)$. The following are lower bounds $t_k <= M_k$. Every witne
     [$t_k$],[4],[14],[14],[49],[30],[73],[58],[181],[154],[324])
 ]
 
-The 925 witnesses can be reproduced by enumerating binary strings with first and last bit 1 and no consecutive 1s. Place each 1 in row $A$ at odd positions and row $B$ at even positions. Retain words with two odd blocks and a product orbit visiting every vertex. The supplied Lean code checks validity and distinctness directly.
+The 925 witnesses are binary strings with first and last bit 1 and no two consecutive 1s, placing each 1 in row $A$ at odd positions and in row $B$ at even positions, kept when the product has one orbit. Exact arithmetic gives $M(50\/87) >= sum_(k <= 20) t_k (50\/87)^k > 1.003$. Since $M(0) = 0$ and $M$ increases, $M(rho) = 1$ has a unique positive root, and $lambda = 1\/rho > 87\/50 = 1.74$.
 
-#callout[
-  Put $r = 50/87 < 1/sqrt(3)$. Exact arithmetic gives
-  $ M(r) >= sum_(k=1)^20 t_k r^k > 1.003 > 1. $
-  Since $M(0)=0$ and $M_1=1$, there is a unique positive root $rho$ of $M(rho)=1$, and $lambda = 1/rho > 1.74$.
-]
+== The pole and the error term
 
-#pagebreak()
-#section[04   /   ASYMPTOTICS][Why the error is exponentially small]
+All coefficients of $M$ are nonnegative and $M_1 = 1$. If $abs(z) <= rho$ and $M(z) = 1$, equality in the triangle inequality forces $z = rho$. As $M'(rho) > 0$ the zero is simple, and the numerator $2 L_X (rho) E(rho)$ is positive since $L_X$ has a positive coefficient. Zeros of $1 - M$ are isolated, so, as in the supercritical sequence schema [FS, §V.2], for some $R > rho$ common to the four families,
+$ N_X (z) = C_X / (1 - z\/rho) + h_X (z), quad C_X = (2 L_X (rho) E(rho))/(rho M'(rho)), $
+with $h_X$ analytic on $abs(z) < R$. Cauchy's estimate gives $N_X (r) rho^r = C_X + O(theta^r)$ with $theta = rho\/R$, and therefore $N_X (r) \/ N_Y (r) -> C_X \/ C_Y = L_X (rho) \/ L_Y (rho)$.
 
-All coefficients of $M$ are nonnegative. If $abs(z) < rho$, then $abs(M(z)) <= M(abs(z)) < 1$. If $abs(z) = rho$ and $M(z) = 1$, equality holds in the triangle inequality. Every nonzero summand must be real and positive. In particular the term $M_1 z = z$ forces $z=rho$. Also $M'(rho) >= 1$ and $E(rho) >= rho > 0$.
+#small[*The real route used in Lean.* Write $P = M(rho z)$, $D = N_X (rho z)$, $T = (1 - P)\/(1 - z)$ and $U = (1 - z) D$. Then $T U = J = (1 - P) H_X (rho z) + 2 L_X (rho z) E(rho z)$, and $P, J, T$ are absolutely summable with weights $s^k$ for some $s > 1$; $T(1) = rho M'(rho) > 0$. For $0 < a < P_1$ put $Q = (P - a z)\/(1 - a z)$ and $S = Q - d z T$ with small $d > 0$, so that $sum abs(S_k) s^k < 1$. From $1 - S = L T$ with $L = (1 - z)\/(1 - a z) + d z$ we get $U = S U + L J$, and induction bounds $s^k abs(U_k)$. Thus $D_k = rho^k N_X (k)$ approaches $U(1) = J(1) \/ T(1) = C_X$ exponentially. The meromorphic continuation follows afterwards.]
 
-The denominator $1-M$ is analytic on a larger disk. Its zeros are isolated, so for some $R > rho$ the only zero in $abs(z) <= R$ is the simple zero at $rho$. Choose $R < 1/sqrt(3)$. The generating function on page 2 therefore has the decomposition
-$ sum_(n>=1) F(n) z^n = c/(1-z/rho) + H(z), quad c=(2 E(rho)^2)/(M'(rho)), $
-where $H$ is analytic on a neighborhood of the closed disk of radius $R$. The equality of series holds for $abs(z) < rho$. Cauchy's estimate gives $F(n)=c rho^(-n) + O(R^(-n))$. This proves the theorem with $theta=rho/R$.
+== Constants
 
-== The coefficient argument used in Lean
-
-The formal proof obtains the estimate directly over the reals and then proves the meromorphic continuation. Write
-$ P=M(rho z), quad D=W(rho z), quad T=(1-P)/(1-z), quad U=(1-z)D, $
-$ T U = J, quad J = (1-P) G(rho z) + 2 E(rho z)^2. $
-The coefficients of $P,J,T$ are absolutely summable with weights $s^k$ for some $s>1$. Indeed $P(1)=1$ and $T_k=sum_(i>k) P_i$ decays exponentially. In particular $T(1)=sum_i i P_i = rho M'(rho)>0$.
-
-Take $0<a<min(1,P_1)$ and $Q=(P-a z)/(1-a z)$. Then $Q_0=0$, $Q(1)=1$ and $Q_k>0$ for all $k>=1$. For small $d>0$, $S=Q-d z T$ has $sum_k abs(S_k)<1$. To see this, choose a finite initial segment containing more than half the mass of $z T$. On that segment choose $d$ small enough to keep all coefficients nonnegative. The decrease there strictly exceeds the possible increase on the tail. By continuity $q=sum_k abs(S_k)s^k<1$ still holds for some $s>1$.
-
-The identity $1-S=L T$, where $L=(1-z)/(1-a z) + d z$, gives $U=S U + L J$. Decrease $s$ towards 1 if needed so that $L J$ is absolutely summable at $s$. Since $S_0=0$, induction bounds $s^k abs(U_k)$ by $sum_i s^i abs((L J)_i)/(1-q)$. Thus $D_k=sum_(i<=k) U_i$ approaches $U(1)=J(1)/T(1)$ exponentially.
-
-#callout[
-  *Indexing check.* The coefficient $D_k$ equals $rho^k F(k+1)$. Multiplication by $rho$ changes the limit to $rho J(1)/T(1)=2 E(rho)^2/M'(rho)$, as claimed.
-]
-
-#pagebreak()
-#section[05   /   NUMERICAL BOUNDS][Locating the growth constant]
-
-The asymptotic theorem only needs the lower certificate from page 3. Two separate computations give more precise bounds. This page describes the additional numerical evidence and its error bounds. The programs are in the `lean/numerics` directory of the repository.
-
-== An elementary two-sided check
-
-In a word counted by $M_k$, the outer singletons use up the two odd blocks. All internal cuts of $A$ occur at odd positions and all those of $B$ at even positions. Thus a binary string specifies the word. Its first and last bits equal 1 and no two 1s are consecutive. After drawing all edges, the absence of a cycle suffices for connectivity since there is exactly one path component.
-
-For a prefix of length 20, draw the arcs of all blocks that have already closed. Discard it if this creates a cycle, since later blocks cannot remove a cycle. Counting surviving prefixes gives $a=2337$ ending in 0 and $b=1102$ ending in 1. Reflection and row exchange give the same counts at the other end. For $k>=40$ these two ends are disjoint. With
-$ T=mat(1,1;1,0), quad v=vec(a,b), quad M_k <= v^top T^(k-39) v, $
-the matrix counts all ways to bridge the two ends without adjacent 1s. Summing the resulting geometric series gives, at $x=25/44$,
-$ sum_(k>=40) M_k x^k <= x^40 ((1+x)a^2+2a b+x b^2)/(1-x-x^2) < 0.019983. $
-Direct enumeration through degree 39 contributes less than $0.972397$. Hence $M(25/44)<1$, giving $1.74 < lambda < 1.76$. The Python program `coarse.py` performs these tests with exact fractions.
-
-== A sharper enclosure
-
-A second method tracks which ends of the partially drawn paths are connected. Identical matchings share the same continuation count. The program `Fold.cpp` retains 1,492,611 states and bounds every omitted continuation. Its proof and arithmetic bounds are in `Fold.md`. With $D=2^60 = 1152921504606846976$, the integer calculation gives
-$ D M(1/1.748648520) &>= 1152921505523083041 > D, \
-  D M(1/1.7486485248) &<= 1152921502508059904 < D. $
+The theorem needs only $lambda > 1.74$. A separate computation (`lean/numerics/Fold.cpp`, proof in `Fold.md`) tracks the matchings of partially drawn paths, merges the 1,492,611 states with equal matchings and bounds every omitted continuation in outward-rounded 128-bit arithmetic. With $D = 2^(60)$ it gives $D M(1\/1.748648520) >= 1152921505523083041 > D$ and $D M(1\/1.7486485248) <= 1152921502508059904 < D$, hence
 #callout[
   $ 1.748648520 < lambda < 1.7486485248. $
-  This pins down $lambda$ to eight decimal places. The sharper interval is computed outside Lean. The formal theorem uses the exact root equation and proves $lambda>1.74$.
 ]
+The exact values give numerical estimates of the prefactors, not certified: $C_A approx 14.27865$, so $c = rho C_A approx 8.16553$ for $F(n) tilde.op c lambda^n$, from $n$ near 200. In B, C and D the values to rank 80 still converge visibly, roughly like $0.88^r$; extrapolation gives $C_B = C_C approx 48.39$ and $C_D approx 61.15$, so $N_B \/ N_A -> L(rho)\/E(rho) approx 3.39$ and $N_D \/ N_A approx 4.28$.
 
-#pagebreak()
-#section[06   /   VERIFICATION][What Lean checks]
+#v(14pt)
+#section[07   /   EXACT VALUES][Computation and validation]
 
-The project targets Lean 4.19.0 with Mathlib v4.19.0. The theorem `Seaweed.main_result` starts from the ordered-pair count and has no hypotheses. It proves existence and uniqueness of the positive root, the lower bound, positivity of the prefactor, the uniform exponential error estimate at every positive index, and the three limits on page 1.
+== Algorithm
 
-== Relation to the question
+The counts are computed by Panyushev's reduction on pairs of residual compositions. For unequal head parts $q < y$, put $d = y - q$ and $b = q mod d$; drop $q$ and replace $y$ by the two parts $d - b$ and $b$, omitting zeros. This preserves the index and, in B, C, D, the tail. Equal heads split off a summand of positive index (in B, C, D they isolate a pin-free prefix). A type A pair is Frobenius when it reduces to $((1),(1))$; a forest when it reaches an empty short row opposite $1^k$, or in D with $r$ free opposite $1^* (2 | 3)$.
 
-`Composition n` is a Boolean function on the $n-1$ internal gaps. For each vertex $i$ numbered from zero, count the consecutive uncut gaps $l$ to its left and $r$ to its right. Its block is $[i-l,i+r]$, so the mirror is $i-l+r$. The definition `IndexOne` requires that the product can take any vertex to any other by iteration. This is equivalent to the orbit of vertex zero covering the full set because the product is a permutation of a finite set.
+A dynamic program processes all residual pairs by remaining budget. At each budget and grade it keeps an incremental echelon basis of suffix distributions modulo a 24-bit prime, so pairs with equal continuations are merged. One set of forest passes, split by deficit parity $K_e, K_o$ and the free-last channel $H$, serves B, C and D:
+$ N_B = N_C = K_e + K_o, quad N_D (r) = 2 K_e (r) - K_o (r-1) + 2 H(r) + X(r). $
+The factor 2 is the fork sign of the full row; a full row ending in a singleton has only one sign. With even deficit those configurations correspond to $K_o (r-1)$ by removing that singleton, and with odd deficit a final singleton would isolate the free vertex. The kernels use AVX2 and OpenMP, with an optional CUDA path.
+
+== Certificates
+
+Residues are combined by the Chinese remainder theorem. The number of primes is fixed in advance by a proved interval for each value. For the first 64 ranks, prefix and tail bounds count configurations ignoring connectivity. Beyond that the renewal of Section 05 is used: with $M_1, dots, M_(64)$ exact and majorants for the unknown joint-free coefficients, each new value lies in an interval of width below $2^(143.64)$ in type A (six primes) and below $2^(167.74)$ in the forests (seven primes at rank 200). No growth estimate enters.
+
+== Validation
+
+- Type A agrees with the OEIS b-file for $n <= 100$; the values for $101 <= n <= 200$ come from this computation.
+- All 89,478,477 ordered pairs through rank 12 in all four types were classified by three independent programs: cascade ranks from the root systems, the graph criteria, and the joint decomposition with the terminal codes. All agreed, and the 48 counts match the data.
+- A separate computation from matrix brackets (symbolic Pfaffians) agrees on all 349,516 pairs of positive rank through 8.
+- $N_B (r) = N_C (r)$ is twice Table 1 of [PY1] for $r <= 7$.
+- `python3 code/a230439.py --test` rebuilds both kernels and checks every type through rank 32.
+
+#block(above: 9pt, below: 9pt, breakable: false)[
+  #set text(size: 10.2pt)
+  #table(columns: (8%, 30%, 31%, 31%), align: (right, right, right, right), stroke: (x: none, y: 0.4pt + rule),
+    fill: (x,y) => if y == 0 {pale}, inset: 4pt,
+    [$r$], [$N_A (r) = F(r+1)$], [$N_B (r) = N_C (r)$], [$N_D (r)$],
+    [0], [1], [0], [0],
+    [1], [2], [2], [0],
+    [2], [6], [4], [4],
+    [3], [14], [10], [14],
+    [4], [34], [22], [22],
+    [5], [68], [52], [56],
+    [6], [150], [112], [128],
+    [7], [296], [244], [268],
+    [8], [586], [512], [584],
+    [9], [1140], [1060], [1190],
+    [10], [2182], [2164], [2514],
+    [11], [4130], [4344], [4944],
+    [12], [7678], [8660], [10114],
+    [20], [901014], [1562398], [1872156],
+    [40], [72719208250], [216293184780], [270100736088],
+    [80], [372297678714099281570], [1260072944976529423936], [1592145509900253561094])
+]
+#small[Consistency at small rank: $B_1 = C_1 = A_1$, $D_2 = A_1 times A_1$ gives $2 dot 2$, and $D_3 = A_3$ gives $F(4) = 14$. The complete tables are `data/values.csv` ($n <= 200$), `data/values-BC.csv` and `data/values-D.csv` ($r <= 80$).]
+
+#v(14pt)
+#section[08   /   VERIFICATION][What Lean checks]
+
+The project uses Lean 4.19.0 and Mathlib v4.19.0. Every theorem below depends only on the axioms `propext`, `Classical.choice` and `Quot.sound`; there is no `sorry` and no native evaluation. The 925 witnesses are checked by `decide +kernel`. The statement files `EndToEnd.lean` and `EndToEndBCD.lean` restate the main results with literal matrices, block reversals, the form equation, coordinate flags and an arbitrary functional $f$ on all matrices applied to $x y - y x$.
 
 #block(above: 9pt, below: 9pt)[
-  #set text(size: 10.7pt)
-  #table(columns: (34%, 66%), inset: (x: 6pt, y: 6pt), stroke: (x: none, y: 0.4pt + rule),
+  #set text(size: 10.2pt)
+  #table(columns: (36%, 64%), inset: (x: 6pt, y: 5pt), stroke: (x: none, y: 0.4pt + rule),
     align: (left, left),
-    [*Lean declaration*], [*What it establishes*],
-    [`indexOnePairs_succ`], [The unrestricted count on $k+1$ vertices equals the ternary path-word count at length $k$.],
-    [`F_rec`, `V_rec`], [The two exact coefficient identities at the first joint.],
-    [`irred_bound`], [The irreducible-word bound $3^(floor(k/2)+1)(k+1)^2$.],
-    [`lower`, `root_exists`], [The finite lower certificate and an interior solution of the root equation.],
-    [`Renewal.exponential`], [Exponential decay of the normalized error under the hypotheses verified for these coefficients.],
-    [`main_result`], [The asymptotic for the original count and the two growth limits.],
-    [`dominant_pole`], [An analytic remainder on a larger disk and a pole of meromorphic order $-1$ at the unique positive root.])
+    [*Claim*], [*Lean theorem*],
+    [Index formula, all four families, every field of characteristic zero], [`Standard.matrix_index`, `Standard.rank_formula`],
+    [Matrix model of B, C, D], [`Standard.standard_flags`],
+    [Type A: Frobenius iff one orbit of $sigma_a sigma_b$], [`Standard.Line.parabolic_orbit`],
+    [Frobenius iff the combinatorial test], [`Standard.matrix_frobenius`],
+    [Count equals the model count], [`Standard.count_frobenius`, `Standard.canonical`],
+    [B and C have equal index on every pair], [`Standard.bc_index_eq`, `TypeB.equal_C`],
+    [Terminal codes are complete], [`Cert.c_complete`, `Cert.d_complete`],
+    [Splitting at a joint preserves the test], [`JR.C_joint`, `JR.D_joint`],
+    [Crossing count in D], [`TypeD.crossing_count`],
+    [Renewal identity; comparison identity], [`Boundary.generating_function`, `Boundary.comparison`],
+    [Root: existence, uniqueness, $lambda > 1.74$], [`lower`, `unique_positive_root`, `growth_lower`],
+    [Estimate, positive constant, simple pole], [`Boundary.estimate`, `Boundary.dominant_pole`],
+    [Ratio limits], [`Boundary.relative_limit`],
+    [The theorem for all four families, with common $theta, B, R$], [`Family.unified`],
+    [Type A in the vertex index $n$], [`main_result`, `dominant_pole`, `TypeA.prefactor_eq`],
+    [End-to-end statements], [`A230439.count`, `A230439.BCD.count`])
 ]
+#small[Names are in the namespace `Seaweed` except the end-to-end ones. The Lean constant is $2 L_X (rho) E(rho) \/ sum_k k M_k rho^k$, and $sum_k k M_k rho^k = rho M'(rho)$. Run `lake env lean Audit.lean` in `lean/` to print the statements and their axioms.]
 
-All unqualified names in the table belong to the `Seaweed` namespace. The formal prefactor uses a sum in place of the derivative. The formulas agree because
-$ c = rho dot (2 E(rho)^2)/(sum_(k>=0) k M_k rho^k) = rho dot (2 E(rho)^2)/(rho M'(rho)) = (2 E(rho)^2)/(M'(rho)). $
+== Formal and informal parts
 
-#callout[
-  *Audit.* After `lake build`, the command `lake env lean Audit.lean` prints the axiom reports for the main result and the pole theorem. Both use only `propext`, `Classical.choice` and `Quot.sound`. The 925 finite witnesses are checked with `decide +kernel`. Neither the numerical refinements nor the supplied data are premises of the proof.
-]
+*Formal:* the index formula from the matrix definitions; the meander, forest and fork criteria; the identification of each count with its model; the renewal and comparison identities; existence and uniqueness of $rho$ with $lambda > 1.74$; the uniform exponential estimate, the simple dominant pole on a common disk and the ratio limits.
+
+*Outside Lean:* the interval $1.748648520 < lambda < 1.7486485248$ (a certified integer computation), the exact values beyond what Lean evaluates (the program of Section 07 with its CRT and interval certificates, cross-checked as described), and the numerical prefactors, which are estimates.
+
+#v(14pt)
+#section[09   /   OPEN PROBLEMS][What remains]
+
+- *D-finiteness.* Is $sum F(n) z^n$ D-finite? A written argument, with exact computations and needing independent review, excludes every eventual polynomial-coefficient recurrence of shift order at most ten.
+- *Closed form.* A written construction, building on the arithmetic-term technique of [PS], gives a fixed expression for $F(n)$ of size independent of $n$, using addition, subtraction, multiplication, integer powers and floor division. It is impractical, and says nothing about a short special-function expression.
+- *The secondary singularity.* In type A a computer-assisted, written argument places exactly one further pole in $abs(z) <= 0.678$, a simple negative pole $xi$ with $-0.676 < xi < -0.674$, which would give the optimal error $theta approx rho\/abs(xi) approx 0.85$. In B, C and D the terminal factors $L_X, H_X$ may contribute nearer singularities: the data to rank 80 suggest corrections decaying like $0.88^r$. Locating them, and proving the prefactors $C_X$ to more digits, is open.
+- *Prefactor ratios.* Is there a closed expression for $L(rho)\/E(rho)$ or $L_D (rho)\/E(rho)$?
+- *Further exact values.* Ranks beyond 80 in B, C and D need far more memory than the type A computation to rank 200.
+
+== References
+
+#set par(justify: false)
+#set text(size: 10.5pt)
+- [CHM] V. Coll, M. Hyatt, C. Magnant, Symplectic meanders, arXiv:1602.01146.
+- [DK] V. Dergachev, A. Kirillov, Index of Lie algebras of seaweed type, _J. Lie Theory_ 10 (2000), 331–343.
+- [DY] M. Duflo, R. W. T. Yu, On compositions associated to Frobenius parabolic and seaweed subalgebras of $frak(s l)_n$, _J. Lie Theory_ 25 (2015), arXiv:1409.7554.
+- [El] A. Elashvili, Asymptotic behavior of lieandric numbers of type C, talk listed in the 2016 travel-grant report of the Shota Rustaveli National Science Foundation, item 71.
+- [FS] P. Flajolet, R. Sedgewick, _Analytic Combinatorics_, Cambridge University Press, 2009.
+- [Ji] M. Jibladze, talk slides, Jena 2023, #link("https://rmi.tsu.ge/~jib/talks/Jena2023/Jibladze.pdf")[rmi.tsu.ge/\~jib/talks/Jena2023].
+- [Jo] A. Joseph, On semi-invariants and index for biparabolics, _J. Algebra_ 305 (2006), doi:10.1016/j.jalgebra.2005.12.029.
+- [Pa] D. Panyushev, Inductive formulas for the index of seaweed Lie algebras, _Mosc. Math. J._ 1 (2001), 221–241.
+- [PS] M. Prunescu, L. Sauras-Altuzarra, arXiv:2407.12928.
+- [PY1] D. Panyushev, O. Yakimova, On seaweed subalgebras and meander graphs in type C, arXiv:1601.00305.
+- [PY2] D. Panyushev, O. Yakimova, On seaweed subalgebras and meander graphs in type D, arXiv:1702.07879.
+- [TY] P. Tauvel, R. W. T. Yu, Sur l'indice de certaines algèbres de Lie, _Ann. Inst. Fourier_ 54 (2004), doi:10.5802/aif.2066.
+- OEIS Foundation, The On-Line Encyclopedia of Integer Sequences, A230439, #link("https://oeis.org/A230439")[oeis.org/A230439].
+
+#v(8pt)
+#small[OpenAI ChatGPT/Codex and Anthropic Claude assisted with the proof, formalization, code, computations and writing. Manuscript licensed CC BY 4.0. Source, Lean proof, code and data: #link("https://github.com/matan-omko/a230439")[github.com/matan-omko/a230439].]
