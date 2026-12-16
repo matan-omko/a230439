@@ -1,0 +1,29 @@
+name: Lean
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: lean
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Fetch the Mathlib cache
+        run: lake exe cache get
+      - name: Build
+        run: lake build
+      - name: Audit
+        run: |
+          lake env lean Audit.lean
+          lake env lean EndToEnd.lean
+          lake env lean EndToEndBCD.lean

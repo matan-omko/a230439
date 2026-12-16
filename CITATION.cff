@@ -1,6 +1,14 @@
 cff-version: 1.2.0
 message: "If you use this software, data or article, please cite it as below."
-title: "Index-one pairs of compositions (A230439)"
+title: "Frobenius seaweeds in types A, B, C and D (OEIS A230439)"
+abstract: >-
+  Ordered pairs of simple-root subsets whose standard seaweed subalgebra is
+  Frobenius, in the four classical families. A common renewal identity
+  N_X = H_X + 2 L_X E/(1-M) gives the same growth rate lambda (1.748648520 <
+  lambda < 1.7486485248) for all four families, a simple dominant pole, an
+  exponentially small relative error and the prefactor ratios L_X(rho)/L_Y(rho).
+  Includes a Lean 4 formalization from the matrix Lie algebras, exact counts
+  (A230439 to n = 200, types B, C, D to rank 80) and the code that computes them.
 authors:
   - family-names: Sokolovsky
     given-names: Matan
@@ -15,6 +23,7 @@ keywords:
   - seaweed Lie algebras
   - Frobenius Lie algebras
   - OEIS A230439
+  - classical Lie algebras
   - asymptotics
   - Lean
 references:

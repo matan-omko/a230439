@@ -1,50 +1,39 @@
-# Index-one pairs of compositions (OEIS A230439)
+# Frobenius seaweeds in types A, B, C and D (OEIS A230439)
 
-**Matan Sokolovsky** · [Proof (PDF)](https://matan-omko.github.io/a230439/IndexOne-proof.pdf) · [Website](https://matan-omko.github.io/a230439/) · [Source](https://github.com/matan-omko/a230439)
+**Matan Sokolovsky** · [Paper (PDF)](https://matan-omko.github.io/a230439/IndexOne-proof.pdf) · [Website](https://matan-omko.github.io/a230439/) · [Source](https://github.com/matan-omko/a230439)
 
-A composition $a$ of $n$ cuts $\{1,\dots,n\}$ into consecutive blocks; let $\sigma_a$ reverse every block. $F(n)$ is the number of ordered pairs $(a,b)$ of compositions of $n$ for which $\sigma_a\sigma_b$ is a single $n$-cycle, equivalently whose meander graph is one path ([A230439](https://oeis.org/A230439); the Frobenius seaweed subalgebras of $\mathfrak{sl}_n$). $F(1),F(2),\dots = 1, 2, 6, 14, 34, 68, 150, 296, 586, 1140, \dots$
+Let $N_X(r)$ count the ordered pairs $(S,T)$ of simple-root subsets of a split simple Lie algebra of type $X_r$ whose standard seaweed $\mathfrak p_S\cap\mathfrak p_T^-$ is Frobenius (index zero). In type A, $N_A(r)=F(r+1)$ is [A230439](https://oeis.org/A230439): ordered pairs of compositions of $n$ whose two block reversals multiply to an $n$-cycle, $F(1),F(2),\dots=1,2,6,14,34,68,150,296,586,1140,\dots$
 
-**Theorem.** Splitting a pair at its first joint gives $\sum_{n\ge1}F(n)z^n = zG(z) + 2zE(z)^2/(1-M(z))$ for explicit series $G,E,M$. $M(\rho)=1$ has a unique positive root; with $\lambda=1/\rho$ and $c=2E(\rho)^2/M'(\rho)>0$ there are $C\ge0$ and $0<\theta<1$ with
+**Theorem.** With type A series $E,M$ and, for each family, terminal series $H_X,L_X$,
 
-$$\left|F(n)/\lambda^n - c\right| \le C\theta^n \qquad (n\ge1),$$
+$$\sum_{r\ge0}N_X(r)z^r=H_X(z)+\frac{2L_X(z)E(z)}{1-M(z)}.$$
 
-so $F(n)\sim c\lambda^n$, and $\rho$ is the only singularity on $|z|=\rho$. Lean proves $\lambda>1.74$; a separate integer computation gives $1.748648520<\lambda<1.7486485248$.
+$M(\rho)=1$ has a unique positive root, $\lambda=1/\rho$, and for all four families, with common $0<\theta<1$ and $B$,
+
+$$\left|N_X(r)/\lambda^r-C_X\right|\le B\theta^r,\qquad C_X=\frac{2L_X(\rho)E(\rho)}{\rho M'(\rho)}>0,$$
+
+with a simple dominant pole and no other singularity on a common larger disk. Hence $N_X(r)/N_Y(r)\to L_X(\rho)/L_Y(\rho)$, and $N_B=N_C$ term by term. Lean proves all of this from the matrix Lie algebras, with $\lambda>1.74$; a separate certified computation gives $1.748648520<\lambda<1.7486485248$.
 
 ## Contents
 
 | Path | What |
 |---|---|
-| [`paper/`](https://github.com/matan-omko/a230439/tree/main/paper) | Manuscript: Typst source `proof.typ` and figure source `diagram.py` |
-| [`lean/`](https://github.com/matan-omko/a230439/tree/main/lean) | Lean 4 formalization (`Seaweed.main_result`, `Seaweed.dominant_pole`) and the numerics cited on page 5 |
-| [`code/`](https://github.com/matan-omko/a230439/tree/main/code) | Exact computation of $F(1..N)$: modular solver + CRT driver |
-| [`data/values.csv`](https://github.com/matan-omko/a230439/blob/main/data/values.csv) | $F(n)$ for $n\le200$ |
-| [`bcd/`](bcd/README.md) | Types B, C, D: model, proofs, values to rank 80; Lean modules `IndexOne/Type{B,C,D}.lean` (not yet compiled) |
+| [`paper/`](https://github.com/matan-omko/a230439/tree/main/paper) | Manuscript: Typst source `proof.typ`, figure source `diagram.py` |
+| [`lean/`](https://github.com/matan-omko/a230439/tree/main/lean) | Lean 4 proof, end-to-end statement files, the $\lambda$ interval computation in `numerics/` |
+| [`code/`](https://github.com/matan-omko/a230439/tree/main/code) | Exact counts for `--type A\|B\|C\|D`: modular solver, CRT driver, interval certificates |
+| [`data/`](https://github.com/matan-omko/a230439/tree/main/data) | `values.csv` ($F(n)$, $n\le200$), `values-BC.csv` ($N_B=N_C$, $r\le80$), `values-D.csv` ($2\le r\le80$) |
 
 ## Build and run
 
-**Manuscript** (Typst 0.15, Python with ReportLab for the figure; CI publishes the PDF):
-
 ```sh
-cd paper && python3 diagram.py && typst compile proof.typ IndexOne-proof.pdf
+(cd paper && python3 diagram.py && typst compile proof.typ IndexOne-proof.pdf)   # Typst 0.15, ReportLab
+(cd lean && lake exe cache get && lake build && lake env lean Audit.lean)          # Lean 4.19.0 via elan
+python3 code/a230439.py --type D 40                                                # g++ with OpenMP, AVX2
+python3 code/a230439.py --test                                                     # all types through rank 32
 ```
 
-**Lean proof** (Lean 4.19.0 / Mathlib v4.19.0 via elan; a few minutes with the Mathlib cache). The audit prints the theorem statements and their axioms: `propext`, `Classical.choice`, `Quot.sound` only; no `sorry` or `native_decide`. See [`lean/README.md`](https://github.com/matan-omko/a230439/blob/main/lean/README.md) for the file map.
-
-```sh
-cd lean && lake exe cache get && lake build && lake env lean Audit.lean
-```
-
-**Exact values** (g++ with OpenMP, AVX2 CPU, Python 3; `--gpu` adds a CUDA path). Prints CSV `n,F` for $1\le N\le200$; see [`code/README.md`](https://github.com/matan-omko/a230439/blob/main/code/README.md) for the method and costs.
-
-```sh
-python3 code/a230439.py 100 > F100.csv
-python3 code/a230439.py 60 | diff - <(head -61 data/values.csv) && echo OK    # test, ~10 s
-```
-
-The values for $n\le100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt); those through 200 come from this code (CRT over 24-bit primes, 141–200 via the renewal interval). They are not inputs to the proof.
+Type A values for $n\le100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt); the rest come from `code/`. The values are not inputs to the proof.
 
 ## Credits and license
 
 OpenAI ChatGPT/Codex and Anthropic Claude assisted with the proof, formalization, code, computations and writing. Code: [MIT](https://github.com/matan-omko/a230439/blob/main/LICENSE). Manuscript (`paper/`): [CC BY 4.0](https://github.com/matan-omko/a230439/blob/main/paper/LICENSE). Citation metadata: [`CITATION.cff`](https://github.com/matan-omko/a230439/blob/main/CITATION.cff).
-
-References: V. Dergachev and A. Kirillov, Index of Lie algebras of seaweed type, *J. Lie Theory* 10 (2000); D. Panyushev, Inductive formulas for the index of seaweed Lie algebras, *Mosc. Math. J.* 1 (2001); M. Duflo and R. W. T. Yu, On compositions associated to Frobenius parabolic and seaweed subalgebras of sl_n, *J. Lie Theory* 25 (2015), [arXiv:1409.7554](https://arxiv.org/abs/1409.7554).

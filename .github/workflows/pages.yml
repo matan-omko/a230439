@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test all four types through rank 32 against data/
+        run: python3 code/a230439.py --test
       - name: Test exact values F(1..60) against data/values.csv
         run: python3 code/a230439.py 60 | diff - <(head -61 data/values.csv)
       - name: Install Typst, ReportLab, pandoc
@@ -29,11 +31,17 @@ jobs:
         run: |
           mkdir _site
           (cd paper && python3 diagram.py && typst compile proof.typ ../_site/IndexOne-proof.pdf)
-          cp data/values.csv _site/
+          cp data/*.csv _site/
+          table() {  # file, heading, index, value
+            printf '\n### %s\n\n[%s](%s)\n\n| %s | %s |\n|--:|--:|\n' "$2" "$1" "$1" "$3" "$4"
+            tail -n +2 "data/$1" | sed 's/^\([0-9]*\),\([0-9]*\)$/| \1 | \2 |/'
+          }
           { cat README.md
-            printf '\n## Values\n\nExact $F(n)$ ([values.csv](values.csv)).\n\n| $n$ | $F(n)$ |\n|--:|--:|\n'
-            tail -n +2 data/values.csv | sed 's/^\([0-9]*\),\([0-9]*\)$/| \1 | \2 |/'
-          } | pandoc -f markdown -s --mathml --metadata pagetitle="A230439: index-one pairs of compositions" -o _site/index.html
+            printf '\n## Values\n'
+            table values.csv 'Type A' '$n$' '$F(n)=N_A(n-1)$'
+            table values-BC.csv 'Types B and C' '$r$' '$N_B(r)=N_C(r)$'
+            table values-D.csv 'Type D' '$r$' '$N_D(r)$'
+          } | pandoc -f markdown -s --mathml --metadata pagetitle="Frobenius seaweeds in types A, B, C and D (A230439)" -o _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
