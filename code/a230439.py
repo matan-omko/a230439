@@ -287,7 +287,7 @@ def counts(kind, N, gpu=False, direct=False):
 
 
 def test(gpu):
-    # Independent small-rank checks from PROBLEM.md, including D2 and D3.
+    # Small counts from the Lie definition (paper, section 07), including D2 and D3.
     for kind, small in {'A': [1, 2, 6, 14], 'B': [2, 4, 10, 22],
                         'C': [2, 4, 10, 22], 'D': [4, 14, 22]}.items():
         start = 2 if kind == 'D' else 1
