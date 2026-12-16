@@ -4,6 +4,11 @@
 #include<bits/stdc++.h>
 #include<sys/resource.h>
 #include<omp.h>
+#ifdef FOREST
+#include<fcntl.h>
+#include<sys/mman.h>
+#include<unistd.h>
+#endif
 using namespace std;
 #ifndef PRIME
 #define PRIME 1000003
@@ -37,7 +42,42 @@ constexpr int T=2;
 constexpr int T=0;
 #endif
 using W=uint32_t;
+#ifdef FOREST
+// The ordinary vector lifetime also owns the extent on disk. No names survive
+// an interrupted pass. Preallocate before mapping so ENOSPC is reported here,
+// not as a SIGBUS during elimination. Leave small allocations with malloc.
+const char* const scratch=getenv("FOREST_SCRATCH");
+atomic<size_t> mappedBytes{0},peakMapped{0};
+struct PageAllocator {
+  using value_type=W;
+  template<class> struct rebind {using other=PageAllocator;};
+  static bool backed(size_t n){return scratch && n>=8192;}
+  W* allocate(size_t n){
+    if(!backed(n))return allocator<W>().allocate(n);
+    size_t bytes=n*sizeof(W);
+    int fd=open(scratch,O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
+    if(fd<0){perror(scratch);_exit(1);}
+    int err=posix_fallocate(fd,0,bytes);
+    if(err){errno=err;perror(scratch);_exit(1);}
+    void* p=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    if(p==MAP_FAILED){perror("mmap");_exit(1);}
+    close(fd);
+    size_t current=(mappedBytes+=bytes),peak=peakMapped;
+    while(current>peak&&!peakMapped.compare_exchange_weak(peak,current)){}
+    return static_cast<W*>(p);
+  }
+  void deallocate(W* p,size_t n){
+    if(!backed(n))return allocator<W>().deallocate(p,n);
+    if(munmap(p,n*sizeof(W)))abort();
+    mappedBytes-=n*sizeof(W);
+  }
+  bool operator==(const PageAllocator&)const{return true;}
+  bool operator!=(const PageAllocator&)const{return false;}
+};
+using Row=vector<W,PageAllocator>;
+#else
 using Row=vector<W>;
+#endif
 using Ptr=const W*;
 constexpr int L=256;
 inline int len(W h){return (h&255)+1;}
@@ -45,6 +85,12 @@ inline int base(W h){return h&~255u;}
 inline int id(W x){return x>>24;}
 inline int val(W x){return x&0xffffff;}
 inline Ptr nextp(Ptr p){return p+len(*p)+1+T;}
+size_t packedWords(const V& v){
+  size_t words=v.size();
+  int last=-1;
+  for(auto e:v)if(base(e.k)!=last){last=base(e.k);words+=1+T;}
+  return words;
+}
 void pack(Row& r,const V& v,int head=0){
   int last=-1,at=0;
   for(auto [k,c]:v){
@@ -69,7 +115,7 @@ struct Space{
    if(size()>mask)abort();
    for(auto [k,c]:v)maxcol[k>>sh]=max(maxcol[k>>sh],int(k&mask)+1);
    pivot.push_back(v.back().k);weight.push_back(v.size());
-   Row r; r.reserve(v.size()+8);pack(r,v);r.shrink_to_fit();
+   Row r; r.reserve(packedWords(v));pack(r,v);
    R.push_back(move(r));
  }
 } B[M][3];
@@ -147,7 +193,7 @@ struct Job{
   vector<V> out,rem;
   struct Received{Ptr direct=nullptr;int words=0,nrem=0;};
   vector<Received> packed;
-  vector<unique_ptr<W[]>> buffers;
+  vector<Row> buffers;
   vector<Row> slabs;
   vector<int> piv,nnz;
   vector<Stripe> stripes;
@@ -200,7 +246,9 @@ struct Forests {
   static int grade(int){return 0;}
   void seed() const;
   void score(int d);
-  int even[M]={},odd[M]={},freeLast[M]={};
+  struct Weights {int even=0,odd=0;};
+  vector<Weights> pending;
+  int freeLast[M]={};
 };
 template<class Boundary>
 void gather(int d,Job jobs[][M],vector<Job*>& Q){
@@ -350,6 +398,19 @@ __attribute__((aligned(64))) U run(const Batch& task){
 }
 // Only residuals with zeros in all old pivot coordinates reach this
 // step. Each (a,o) job owns one distinct destination, B[d-a,total-o-grade(a)].
+#ifdef FOREST
+// A short row chosen as a pivot tends to introduce fewer new entries.
+// Keep the original row index for its partner, including on split CUDA jobs.
+vector<int> orderedRows(const Job& j){
+  vector<int> order;
+  auto weight=[&](int i){
+    return j.rem[i].size()+(j.packed.empty()?0:j.packed[i].nrem);
+  };
+  for(int i=0;i<j.n;i++)if(weight(i))order.push_back(i);
+  stable_sort(order.begin(),order.end(),[&](int i,int k){return weight(i)<weight(k);});
+  return order;
+}
+#endif
 #ifdef GPU
 // Compress the surviving support of a job after eliminating the old pivots.
 // Any fresh row is a linear combination of these inputs. Columns outside
@@ -407,7 +468,11 @@ void compact(Job& j){
   vector<int> piv(key.size(),-1);
   vector<Fresh> fresh;
   vector<U> buf(key.size());
+#ifdef FOREST
+  for(int i:orderedRows(j)){
+#else
   for(int i=0;i<j.n;i++){
+#endif
     auto r=j.packed[i];if(!r.nrem)continue;
     auto p=r.direct+r.words;
     auto& out=j.out[i];
@@ -445,6 +510,17 @@ void compact(Job& j){
 }
 #endif
 void finish(int d,Job& j){
+#ifdef FOREST
+  // All words of Y have head a. If the first and last keys of X also
+  // have head a, every product dies on equality. Omit the whole partner
+  // before it can add pivots. A row containing epsilon cannot pass this test.
+  auto& space=B[d][j.o];
+  for(int i=0;i<j.n;i++)if((space.pivot[i]>>sh)==j.a && int(space.R[i][0]>>sh)==j.a){
+    j.out[i].clear();
+    j.rem[i].clear();
+    if(!j.packed.empty())j.packed[i]={};
+  }
+#endif
 #ifdef GPU
   if(j.pages.empty()&&!j.packed.empty()&&j.n>=256){
     U total=0;for(auto r:j.packed)total+=r.nrem;
@@ -457,7 +533,11 @@ void finish(int d,Job& j){
   vector<U> buf(width);
   vector<V> fresh;
   auto& piv=j.piv;
+#ifdef FOREST
+  for(int i:orderedRows(j)){
+#else
   for(int i=0;i<j.n;i++){
+#endif
     auto& v=j.rem[i];
     Job::Received r;
     if(!j.packed.empty())r=j.packed[i];
@@ -518,10 +598,7 @@ void complete(int d,Job& j){
     for(int i=0;i<j.n;i++){
       int life=min(limits[j.o][i],j.a);
       if(!life)continue;
-      int last=-1;
-      size_t add=j.out[i].size()+j.packed[i].words;
-      for(auto& e:j.out[i])if(base(e.k)!=last){last=base(e.k);add+=1+T;}
-      cnt[life]+=add;
+      cnt[life]+=packedWords(j.out[i])+j.packed[i].words;
     }
     for(int h=1;h<=j.a;h++)j.slabs[h].reserve(cnt[h]);
     for(int i=0;i<j.n;i++){
@@ -621,9 +698,8 @@ U collect(bool* divide=nullptr){
  else{
     assert(jobs.size()==1);
     auto& buf=jobs[0]->buffers;
-    buf.emplace_back(new W[size-header]);
-    dst=buf.back().get();
-    memcpy(dst,spare+header,(size-header)*4);
+    buf.emplace_back(spare+header,spare+size);
+    dst=buf.back().data();
  }
  int z=0,a=0;
  for(auto p:jobs){
@@ -1035,67 +1111,56 @@ int emptyWeight(const Row& row){
   return !row.empty() && !(row[0]>>sh) ? val(row[1]) : 0;
 }
 
-// Coefficients by weight of 1* and 1*(2|3). Suffix ids are immutable until activation.
-struct Tail {int ones=0,freeLast=0;};
-using Tails=vector<Tail>;
-vector<Tails> saved[M];
-void accumulateTails(Tails& out,int d,Slice slice,int scale){
-  for(Ptr p=slice.p;p<slice.p+slice.words;p=nextp(p)){
-    int head=*p>>sh;
-    if(head>3)break;
-    if(!head){
-      out[0].ones=add(out[0].ones,mul(scale,val(p[1])));
-      continue;
-    }
-    for(int j=1;j<=len(*p);j++){
-      int i=(base(*p)&mask)+id(p[j]),c=mul(scale,val(p[j]));
-      const auto& row=B[d-head][0].R[i];
-      if(head>1){
-        out[head].freeLast=add(out[head].freeLast,mul(c,emptyWeight(row)));
-        continue;
-      }
-      auto& cache=saved[d-1];
-      if(int(cache.size())<=i)cache.resize(i+1);
-      auto& suffix=cache[i];
-      if(suffix.empty()){
-        suffix.resize(d);
-        accumulateTails(suffix,d-1,{row.data(),int(row.size())},1);
-      }
-      for(int k=0;k<d;k++){
-        auto& v=out[k+1];
-        v.ones=add(v.ones,mul(c,suffix[k].ones));
-        v.freeLast=add(v.freeLast,mul(c,suffix[k].freeLast));
-      }
-    }
-  }
-}
+// Peeling a leading 1 reduces both d and the remaining tail weight by one.
+// The output rank stays fixed. Histories meeting at a suffix id therefore
+// need only the parity of the number of singletons already peeled.
 void Forests::score(int d){
-  vector<Tails>().swap(saved[d]);
-  Tails tails(d+1);
-  if(d==N){
-    // Either factor can be empty at the symmetric seed.
-    const auto& row=B[d][0].R[0];
-    accumulateTails(tails,d,{row.data(),int(row.size())},1);
-  }else{
-    // Every unequal step leaves a positive second head, so only X can be empty.
-    for(int head=1;head<=min(3,d);head++){
-      const auto& column=src[d][0].y[head].off;
-      for(size_t i=0;i<column.size();i++)if(column[i].words){
-        int c=emptyWeight(B[d][0].R[i]);
-        if(c)accumulateTails(tails,d,column[i],c);
+  vector<Weights> next(B[d-1][0].size());
+  auto extend=[&](Slice slice,Weights weight){
+    for(Ptr p=slice.p;p<slice.p+slice.words;p=nextp(p)){
+      int head=*p>>sh;
+      if(head>3)break;
+      if(!head)continue;
+      for(int j=1;j<=len(*p);j++){
+        int i=(base(*p)&mask)+id(p[j]),c=val(p[j]);
+        if(head==1){
+          next[i].even=add(next[i].even,mul(weight.odd,c));
+          next[i].odd=add(next[i].odd,mul(weight.even,c));
+        }else{
+          // A final 2 needs an odd prefix, a final 3 an even one.
+          // In both cases the total deficit is odd and at least three.
+          int scale=head==2?weight.odd:weight.even;
+          if(scale){
+            int& count=freeLast[N-d+head];
+            count=add(count,mul(mul(scale,c),emptyWeight(B[d-head][0].R[i])));
+          }
+        }
       }
     }
+  };
+  const auto& rows=B[d][0].R;
+  if(d==N)pending.push_back({1,0});
+  for(size_t i=0;i<pending.size();i++)if(pending[i].even||pending[i].odd)
+    extend({rows[i].data(),int(rows[i].size())},pending[i]);
+  // New tails start with even prefix parity. A bare 2 cannot score.
+  if(d<N)for(int head:{1,3}){
+    const auto& column=src[d][0].y[head].off;
+    for(size_t i=0;i<column.size();i++)if(column[i].words){
+      int c=emptyWeight(rows[i]);
+      if(c)extend(column[i],{c,0});
+    }
   }
-  for(int k=1;k<=d;k++){
-    int r=N-d+k;
-    int& count=(k%2?odd:even)[r];
-    // Each orientation occurs once in the symmetric tensor.
-    count=add(count,mul(2,tails[k].ones));
-    if(k>=3 && k%2)freeLast[r]=add(freeLast[r],mul(2,tails[k].freeLast));
+  Weights pinned;
+  for(size_t i=0;i<next.size();i++){
+    int c=emptyWeight(B[d-1][0].R[i]);
+    if(c){
+      pinned.even=add(pinned.even,mul(next[i].even,c));
+      pinned.odd=add(pinned.odd,mul(next[i].odd,c));
+    }
   }
-  // Later layers have minimum rank strictly greater than r.
+  pending.swap(next);
   int r=N-d+1;
-  cout<<r<<" "<<even[r]<<" "<<odd[r]<<" "<<freeLast[r]<<"\n";
+  cout<<r<<" "<<mul(2,pinned.even)<<" "<<mul(2,pinned.odd)<<" "<<mul(2,freeLast[r])<<"\n";
 }
 
 template<class Boundary>
@@ -1114,6 +1179,9 @@ void solve(Boundary boundary){
 #endif
   cerr<<"prep "<<tprep<<" run "<<trun<<" finish "<<tfinish<<" old "<<sumold<<" new "<<elim-sumold<<"\n";
   report(N);
+#ifdef FOREST
+  if(scratch)cerr<<"peak scratch KiB="<<peakMapped/1024<<"\n";
+#endif
 }
 int main(int argc,char**argv){
   epoch=omp_get_wtime();
@@ -1124,6 +1192,11 @@ int main(int argc,char**argv){
   }
   const char* filter=getenv("PARITY");
   if(filter && (!mode.empty() || (string(filter)!="0" && string(filter)!="1")))return 2;
+#ifdef FOREST
+  if(mode!="forest"){cerr<<"This build only accepts forest mode\n";return 2;}
+  solve(Forests{});
+#else
   if(mode=="forest")solve(Forests{});
   else solve(Paths{mode=="endpoint",filter?atoi(filter):-1});
+#endif
 }

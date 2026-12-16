@@ -16,7 +16,7 @@ D at rank 2. Counts are ordered standard pairs for fixed Bourbaki roots.
 Omitting `--type` preserves A's `n,F` header and the original Pages check
 `python3 code/a230439.py 60 | diff - <(head -61 data/values.csv)`.
 The new `--test` uses a temporary cache and checks every type through 32 against
-the CSVs and the independent small-rank counts. It takes about 8 seconds here.
+the CSVs and the independent small-rank counts. It builds both kernels from scratch.
 
 Use Python 3.8+, g++ with C++17 and OpenMP, and an AVX2 CPU. The driver
 preloads jemalloc when installed. `--gpu` adds nvcc, CUDA and a compatible
@@ -29,6 +29,16 @@ residues are interchangeable. B, C and D reuse all forest passes. The driver
 also caches binaries and certificate tables. Clear the cache after changing
 the algorithm or encoding. Rank 200 can require tens of GiB of host memory
 for A and substantially more for forests, including with CUDA.
+
+For B/C/D, setting `FOREST_SCRATCH` to a writable directory enables
+file-backed storage for allocations of at least 32 KiB in packed rows,
+lifetime slabs and split CUDA results. Use a local Linux filesystem supporting
+`O_TMPFILE` and `posix_fallocate`. The OS can reclaim those pages under
+memory pressure. Files are unnamed and disappear on release or exit. Only
+completed prime passes survive a restart. The log reports peak mapped KiB
+separately from RSS, which includes resident file pages. At 110 one prime
+used 935 MiB of scratch. Allow for very steep growth and check disk space
+before increasing the budget.
 
 ## One reduction, two boundaries
 
@@ -52,9 +62,25 @@ rows are immutable after insertion, and terminal scoring precedes release.
 * **Forests** uses one grade and all compositions including the empty word.
   Equal heads die. Score an empty row against $1^k$ for $K_e,K_o$ by
   positive deficit parity and against $1^*(2|3)$ for $H$ at odd $k\ge3$.
-  The latter permits one free final vertex. Memoize these two evaluations by
-  suffix id and weight $k$. Each scores at $N-d+k$. Retain an empty row's
-  partner until scoring even though it cannot reduce further.
+  The latter permits one free final vertex. Each scores at $N-d+k$.
+  Retain an empty row's partner until scoring even though it cannot
+  reduce further. The driver builds this specialization with `-DFOREST`.
+  Before inserting pivots, it
+  discards a whole partner with head $a$ if the first and last keys of the
+  sorted basis row both have head $a$. Every product then has equal heads.
+  The empty word has key zero, so this cannot delete a terminal. Processing
+  shorter residual rows first limits fill during elimination. Coefficients
+  still go to the original partner indices.
+
+Forest scoring starts a tail when the first factor is empty. Removing
+one leading singleton decreases both $d$ and $k$ by one, preserving
+$N-d+k$. Thus two tails that reach the same suffix id in the same layer
+can be added if their consumed lengths have the same parity. Each step
+flips that parity. An empty suffix after the step scores a pinned tail.
+A final 2 requires an odd prefix and a final 3 an even prefix. Both give
+an odd deficit of at least three. These free-last contributions arrive
+before their output rank is emitted. Only two residues per suffix id
+need to pass between successive layers.
 
 B and C have identical indices under the omitted-root correspondence of
 [Panyushev and Yakimova](https://arxiv.org/abs/1601.00305). Each path of a
@@ -73,9 +99,12 @@ All types share 24-bit modular arithmetic, 256-id pages, lifetime slabs,
 AVX2 updates and pivot insertion. CUDA receives the same job layout,
 joins page ranges by row, applies products and old pivots, and returns
 packed coefficients and residuals. Large outputs can be split by row.
-Unrepresentable device jobs fall back to the CPU. Device allocations total
-about 9.55 GiB before CUDA context overhead. Four transfer buffers pin
-1.5 GiB on the host. No invariant requires identical pivots across primes.
+Unrepresentable device jobs fall back to the CPU. Forest budgets through
+120 use a 3.75 GiB device page cache and four 96 MiB pinned transfer buffers
+(`-DSMALL_FOREST` on both host and device). Larger forests and A use
+a 7 GiB device page cache, about 9.55 GiB total device allocations before
+context overhead, and 1.5 GiB of pinned host buffers. No invariant requires
+identical pivots across primes.
 
 ## Exact reconstruction
 

@@ -43,14 +43,21 @@ def build(name, srcs, *flags, cc=('g++', '-march=native', *WARNINGS)):
     return exe
 
 
-def solver(p, gpu):
+def solver(p, gpu, forest_budget=0):
+    small = gpu and 0 < forest_budget <= 120
+    flags = [f'-DPRIME={p}']
+    if forest_budget:
+        flags.append('-DFOREST')
+    if small:
+        flags.append('-DSMALL_FOREST')
+    tag = str(p) + ('-small' if small else '-forest' if forest_budget else '')
     if not gpu:
-        return build(f'solver-{p}', ['solver.cpp'], '-fopenmp', f'-DPRIME={p}')
+        return build(f'solver-{tag}', ['solver.cpp'], '-fopenmp', *flags)
     nvcc = shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'
     lib = Path(nvcc).resolve().parent.parent / 'lib64'
-    obj = build(f'gpu-{p}.o', ['gpu.cu'], '-c', f'-DPRIME={p}', cc=(
+    obj = build(f'gpu-{tag}.o', ['gpu.cu'], '-c', *flags, cc=(
         nvcc, '-arch=native', '-Werror', 'all-warnings', '-Xcompiler=' + ','.join(WARNINGS)))
-    return build(f'solver-gpu-{p}', ['solver.cpp', 'gpu.cu'], '-fopenmp', f'-DPRIME={p}', '-DGPU',
+    return build(f'solver-gpu-{tag}', ['solver.cpp', 'gpu.cu'], '-fopenmp', *flags, '-DGPU',
                  str(obj), f'-L{lib}', f'-Wl,-rpath,{lib}', '-lcudart')
 
 
@@ -86,7 +93,8 @@ def residues(N, p, forest, gpu):
         budgets = (int(f.name.split('.')[0]) for f in CACHE.glob('*' + suffix))
         budget = min((m for m in budgets if m >= N), default=N)
         name = f'{budget}{suffix}'
-        return run(name, lambda: [solver(p, gpu), str(budget), *args], N, env)[1:]
+        return run(name, lambda: [solver(p, gpu, budget if forest else 0), str(budget), *args],
+                   N, env)[1:]
 
     if forest:
         return cached('forest', 'forest')

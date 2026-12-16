@@ -3,7 +3,14 @@
 #include <cstdint>
 namespace gpu {
 using W=uint32_t;
-constexpr int CAP=96<<20, MAXPAGES=16<<20, LINES=56<<20, MAXS=4096, MAXB=65;
+// Small forest passes fit much smaller transfer buffers. The host splits
+// oversized jobs using the same capacity as the kernels.
+#ifdef SMALL_FOREST
+constexpr int CAP=24<<20, LINES=30<<20;
+#else
+constexpr int CAP=96<<20, LINES=56<<20;
+#endif
+constexpr int MAXPAGES=16<<20, MAXS=4096, MAXB=65;
 constexpr int FAN=16;
 struct Stripe { int lo,width,base,offset,id; };
 struct Info { int letter, start,old,first,direct,end; };
