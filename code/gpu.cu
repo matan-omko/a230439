@@ -1,7 +1,8 @@
-// CUDA kernels for solver.cpp. The host includes only the declarations.
+// Shared work descriptions and CUDA kernels for solver.cpp.
 #include <cstddef>
 #include <cstdint>
 #ifdef FOREST
+#include <vector>
 namespace forest {
 constexpr int pageBits=20, pageSize=1<<pageBits;
 // Head is implicit in the slice. Keep the value and low id byte together.
@@ -11,14 +12,74 @@ struct Page {
   int id(int i)const{return (high[i]<<8)|(word[i]>>24);}
   int value(int i)const{return word[i]&0xffffff;}
 };
-struct Product {
-  uint32_t left,right;
-  uint16_t height,width;
-  int b;
+#ifdef GPU_HEADER
+#define HD
+#else
+#define HD __device__
+#endif
+struct Slice {uint32_t start;int size;};
+struct View {
+  uint32_t start;
+  int off,last;
+  HD Slice at(const int* offsets,int h)const{
+    if(h>last)return {0,0};
+    auto p=offsets+off+h;
+    return {start+p[0],p[1]-p[0]};
+  }
+};
+// One task per series and partner coefficient u. The X coefficients
+// needed for contractions run backwards from t-u-1 down to zero.
+struct Task {
+  View y,subtract;
+  int x,degree;
+  bool seed,symmetric;
+  template<class Sink>
+  HD void run(Sink& out,const View* xs,const int* offsets,int k,int d)const{
+    if(k<=subtract.last&&k<=d){
+      auto left=subtract.at(offsets,k);
+      if(left.size){
+        auto right=xs[x+degree];
+        for(int b=1;b<=right.last&&b+k<=d;b++)
+          out.outer(k,b,left,right.at(offsets,b),true);
+      }
+    }
+    if(!k||k>degree||y.last<0||(seed&&k!=degree))return;
+    auto other=xs[x+degree-k];
+    if(other.last<0)return;
+    for(int flip=0;flip<(symmetric?1:2);flip++){
+      View small=flip?y:other,large=flip?other:y;
+      for(int h=k;h>=0;h-=k){
+        auto left=small.at(offsets,h);
+        if(!left.size)continue;
+        // Head zero denotes all positive heads. For difference > k
+        // we again obtain every positive head, followed by k.
+        auto any=large.at(offsets,0);
+        if(any.size)out.outer(0,k,left,any,false);
+        for(int j=1;j<=d&&(j+k<=large.last||(any.size&&j<=k));j++){
+          int b=k%j;
+          if(any.size&&j<=k)out.outer(j-b,b,left,any,false);
+          if(j+k<=large.last)out.outer(j-b,b,left,large.at(offsets,j+k),false);
+        }
+      }
+    }
+  }
+};
+#undef HD
+struct Cell {int pos,value;};
+struct Range {int start,size;};
+struct Plan {
+  std::vector<View> xs;
+  std::vector<int> offsets;
+  std::vector<Task> tasks;
+};
+struct Work {
+  unsigned long long terms,elim,products;
+  float milliseconds;
 };
 #if defined(GPU) || !defined(GPU_HEADER)
 void upload(int page,int offset,const Page* src,int count);
-bool contract(const Product* ops,size_t count,int n,int width,unsigned long long* out);
+Work contract(const Plan& plan,const int* minimum,int n,int t,int d,
+              Range* rows,std::vector<Cell>& out);
 #endif
 }
 #ifndef GPU_HEADER
@@ -29,15 +90,28 @@ bool contract(const Product* ops,size_t count,int n,int width,unsigned long long
 namespace forest {
 using U=unsigned long long;
 #define CK(expr) do{cudaError_t err=(expr);if(err!=cudaSuccess){fprintf(stderr,"CUDA error line %d: %s\n",__LINE__,cudaGetErrorString(err));abort();}}while(0)
-// Archive pages are immutable once published. Managed pages let the driver
-// evict old coefficients when the full series exceeds the device budget.
 constexpr int pages=1<<(32-pageBits);
 __device__ Page* archive[pages];
 void upload(int page,int offset,const Page* src,int count){
+  // Keep the oldest (most reused) pages resident. Stream the excess
+  // from mapped, pinned host memory, leaving room for tiles and indices.
+  constexpr int resident=(7ULL<<30)/sizeof(Page);
   static Page* data[pages];
   if(!data[page]){
-    CK(cudaMallocManaged(&data[page],sizeof(Page)));
-    CK(cudaMemcpyToSymbol(archive,&data[page],sizeof(Page*),page*sizeof(Page*)));
+    Page* device;
+    if(page<resident){
+      CK(cudaMalloc(&data[page],sizeof(Page)));
+      device=data[page];
+    }else{
+      CK(cudaHostAlloc(&data[page],sizeof(Page),cudaHostAllocMapped));
+      CK(cudaHostGetDevicePointer(&device,data[page],0));
+    }
+    CK(cudaMemcpyToSymbol(archive,&device,sizeof(Page*),page*sizeof(Page*)));
+  }
+  if(page>=resident){
+    std::copy_n(src->word+offset,count,data[page]->word+offset);
+    std::copy_n(src->high+offset,count,data[page]->high+offset);
+    return;
   }
   CK(cudaMemcpy(data[page]->word+offset,src->word+offset,count*sizeof(uint32_t),cudaMemcpyHostToDevice));
   CK(cudaMemcpy(data[page]->high+offset,src->high+offset,count,cudaMemcpyHostToDevice));
@@ -46,45 +120,138 @@ __device__ uint2 entry(const Page* page,int pos){
   uint32_t x=page->word[pos];
   return make_uint2((page->high[pos]<<8)|(x>>24),x&0xffffff);
 }
-// One warp per outer product. Each operand belongs to a single archive page.
-// Per-product reduction bounds even a full panel below 2^64.
-__global__ void accumulate(const Product* list,int count,int n,int width,U* out){
-  int k=(blockIdx.x*blockDim.x+threadIdx.x)/32;
-  if(k>=count)return;
-  Product op=list[k];
-  auto x=archive[op.left>>pageBits],y=archive[op.right>>pageBits];
-  unsigned cols=op.width;
-  for(unsigned i=threadIdx.x%32;i<op.height*cols;i+=32){
-    auto l=entry(x,(op.left&(pageSize-1))+i/cols);
-    auto r=entry(y,(op.right&(pageSize-1))+i%cols);
-    U v=U(l.y)*r.y;
-    // For primes near 2^24 one fold leaves fewer than 31 bits.
-    constexpr unsigned gap=(1<<24)-PRIME;
-    if constexpr(gap<128)v=(v&0xffffff)+(v>>24)*gap;
-    else v%=PRIME;
-    atomicAdd(out+l.x*width+op.b*n+r.x,v);
+// Each warp expands one contraction head or one subtraction head at a time.
+// The host never constructs the individual outer products on this path.
+struct Tile {
+  int first,rows,width,n,d;
+  const int* minimum;
+  U* sums;
+  Work* work;
+  __device__ void trim(Slice& s,int limit)const{
+    auto page=archive[s.start>>pageBits];
+    int pos=s.start&(pageSize-1);
+    while(s.size&&minimum[entry(page,pos+s.size-1).x]>limit)s.size--;
+  }
+  __device__ void outer(int a,int b,Slice x,Slice y,bool sub)const{
+    int limit=d-max(a,1)-b;
+    if(!y.size||limit<0||a*n>=first+rows||(a+1)*n<=first)return;
+    trim(x,d);trim(y,limit);
+    if(!x.size||!y.size)return;
+    int lane=threadIdx.x%32;
+    // A panel can straddle tiles. Count it only at its first row.
+    if(!lane&&a*n>=first){
+      atomicAdd(&work->products,1ULL);
+      atomicAdd(sub?&work->elim:&work->terms,U(x.size)*y.size);
+    }
+    const auto left=archive[x.start>>pageBits],right=archive[y.start>>pageBits];
+    unsigned cols=y.size;
+    for(unsigned i=lane;i<x.size*cols;i+=32){
+      auto l=entry(left,(x.start&(pageSize-1))+i/cols);
+      unsigned row=a*n+l.x-first;
+      if(row>=unsigned(rows))continue;
+      auto r=entry(right,(y.start&(pageSize-1))+i%cols);
+      U v=U(l.y)*r.y;
+      // One contribution per product and cell, reduced below 2^31.
+      constexpr unsigned gap=(1<<24)-PRIME;
+      if constexpr(gap<128)v=(v&0xffffff)+(v>>24)*gap;
+      else v%=PRIME;
+      atomicAdd(sums+row*width+b*n+r.x,v);
+    }
+  }
+};
+__global__ void accumulate(Tile tile,const Task* tasks,const View* xs,const int* offsets){
+  Task task=tasks[blockIdx.x];
+  for(int k=threadIdx.x/32;k<=max(task.degree,task.subtract.last);k+=blockDim.x/32)
+    task.run(tile,xs,offsets,k,tile.d);
+}
+// A warp counts live columns, reserves one contiguous span, then packs it.
+__global__ void compact(const U* sums,int rows,int width,Range* spans,Cell* out,int* used){
+  int row=(blockIdx.x*blockDim.x+threadIdx.x)/32;
+  if(row>=rows)return;
+  sums+=row*width;
+  int lane=threadIdx.x%32,count=0,start=0;
+  for(int j=lane;j<width;j+=32)count+=sums[j]%PRIME!=0;
+  for(int s=16;s;s/=2)count+=__shfl_down_sync(~0u,count,s);
+  if(!lane){
+    if(count)start=atomicAdd(used,count);
+    spans[row]={start,count};
+  }
+  start=__shfl_sync(~0u,start,0);
+  for(int j=0;j<width;j+=32){
+    int c=j+lane<width?sums[j+lane]%PRIME:0;
+    unsigned live=__ballot_sync(~0u,c);
+    if(c)out[start+__popc(live&((1u<<lane)-1))]={j+lane,c};
+    start+=__popc(live);
   }
 }
-bool contract(const Product* ops,size_t count,int n,int width,U* out){
-  constexpr size_t capacity=size_t(256)<<20, batch=1<<21;
-  static Product* list;
-  static U* sums;
-  size_t cells=size_t(n)*width;
-  if(cells>capacity||count>UINT32_MAX)return false;
-  if(!list){
-    CK(cudaMalloc(&list,batch*sizeof(Product)));
-    CK(cudaMalloc(&sums,capacity*sizeof(U)));
+template<class T> struct Buffer {
+  T* ptr=nullptr;
+  size_t capacity=0;
+  T* get(size_t size,const T* src=nullptr){
+    if(size>capacity){
+      if(ptr)CK(cudaFree(ptr));
+      capacity=std::max(size,capacity*2);
+      CK(cudaMalloc(&ptr,capacity*sizeof(T)));
+    }
+    if(src&&size)CK(cudaMemcpy(ptr,src,size*sizeof(T),cudaMemcpyHostToDevice));
+    return ptr;
   }
-  CK(cudaMemset(sums,0,cells*sizeof(U)));
-  while(count){
-    int chunk=std::min(batch,count);
-    CK(cudaMemcpy(list,ops,chunk*sizeof(Product),cudaMemcpyHostToDevice));
-    accumulate<<<(chunk+7)/8,256>>>(list,chunk,n,width,sums);
+};
+Work contract(const Plan& plan,const int* minimum,int n,int t,int d,
+              Range* rows,std::vector<Cell>& out){
+  constexpr int capacity=64<<20;
+  static Buffer<U> sums;
+  static Buffer<Cell> packed;
+  static Buffer<Range> spans;
+  static Buffer<Task> tasks;
+  static Buffer<View> xs;
+  static Buffer<int> offsets,cost,used;
+  static Buffer<Work> totals;
+  static cudaEvent_t start,stop;
+  if(!start){
+    CK(cudaEventCreate(&start));
+    CK(cudaEventCreate(&stop));
+  }
+  tasks.get(plan.tasks.size(),plan.tasks.data());
+  xs.get(plan.xs.size(),plan.xs.data());
+  offsets.get(plan.offsets.size(),plan.offsets.data());
+  cost.get(n,minimum);
+  CK(cudaMemset(totals.get(1),0,sizeof(Work)));
+  float elapsed=0;
+  int end=(std::min(t,d)+1)*n;
+  for(int first=0;first<end;){
+    int width=n*(1+std::min(t,d-std::max(first/n,1)));
+    int count=std::min(end-first,capacity/width);
+    Tile tile{first,count,width,n,d,cost.ptr,sums.get(capacity),totals.ptr};
+    spans.get(count);
+    packed.get(capacity);
+    used.get(1);
+    CK(cudaEventRecord(start));
+    CK(cudaMemset(tile.sums,0,count*width*sizeof(U)));
+    CK(cudaMemset(used.ptr,0,sizeof(int)));
+    accumulate<<<plan.tasks.size(),256>>>(tile,tasks.ptr,xs.ptr,offsets.ptr);
     CK(cudaGetLastError());
-    ops+=chunk;count-=chunk;
+    compact<<<(count+7)/8,256>>>(tile.sums,count,width,spans.ptr,packed.ptr,used.ptr);
+    CK(cudaGetLastError());
+    CK(cudaEventRecord(stop));
+    int size;
+    CK(cudaMemcpy(&size,used.ptr,sizeof(int),cudaMemcpyDeviceToHost));
+    float ms;
+    CK(cudaEventElapsedTime(&ms,start,stop));
+    elapsed+=ms;
+    CK(cudaMemcpy(rows+first,spans.ptr,count*sizeof(Range),cudaMemcpyDeviceToHost));
+    size_t base=out.size();
+    if(base+size>INT32_MAX)abort();
+    out.resize(base+size);
+    if(size)CK(cudaMemcpy(out.data()+base,packed.ptr,size*sizeof(Cell),cudaMemcpyDeviceToHost));
+    for(int i=first;i<first+count;i++)rows[i].start+=base;
+    first+=count;
   }
-  CK(cudaMemcpy(out,sums,cells*sizeof(U),cudaMemcpyDeviceToHost));
-  return true;
+  Work result;
+  CK(cudaMemcpy(&result,totals.ptr,sizeof(Work),cudaMemcpyDeviceToHost));
+  if(result.products>UINT32_MAX)abort();
+  result.milliseconds=elapsed;
+  return result;
 }
 }
 #endif

@@ -98,16 +98,6 @@ struct Archive {
 #endif
 } archive;
 vector<int> minimum;
-struct Slice {
-  uint32_t start;
-  int size;
-  int offset()const{return start&(pageSize-1);}
-  const Page* page()const{return archive.pages[start>>pageBits];}
-  void trim(int limit){
-    const Page* data=page();
-    while(size&&minimum[data->id(offset()+size-1)]>limit)size--;
-  }
-};
 struct Block {
   V v;
   uint32_t start=0;
@@ -126,9 +116,10 @@ struct Block {
     V().swap(v);
   }
   int maxHead()const{return int(off.size())-2;}
-  Slice at(int h)const{
-    if(h>maxHead())return {0,0};
-    return {start+off[h],off[h+1]-off[h]};
+  View view(Plan& plan)const{
+    int i=plan.offsets.size();
+    plan.offsets.insert(plan.offsets.end(),off.begin(),off.end());
+    return {start,i,maxHead()};
   }
   template<class F> void visit(int limit,F f)const{
     if(off.empty())return;
@@ -155,18 +146,21 @@ struct Series {
 };
 vector<Series> rows;
 U terms,elim,products,storage;
+#ifdef GPU
+double deviceSeconds;
+#endif
 
-struct Panel {
-  vector<Product> ops;
-  vector<U> buf;
-  int width;
-  U* row(int i){return buf.data()+size_t(i)*width;}
-};
-// Reuse the same transfer buffers at successive degrees.
-Panel panels[M];
+struct Product {Slice x,y;int b;};
 struct Layer {
   int t,n,d,top,largest;
   vector<int> owners;
+  vector<Range> spans;
+  vector<Cell> packed;
+  vector<V> links;
+  vector<U> buf,liveCols;
+  vector<Item> pivots;
+  Plan plan;
+  vector<Product> ops[M];
   Layer(int t):t(t),n(rows.size()),d(N-t),top(min(t,d)),owners((top+1)*n){
     // Unknown coefficient r has cost at least r+1. Child bounds from
     // earlier iterations remain valid even for mutually recursive series.
@@ -179,133 +173,141 @@ struct Layer {
       if(head(s.owner)<=top)owners[pos(s.owner)]=p;
     }
     largest=*max_element(minimum.begin(),minimum.end());
-    for(int a=0;a<=top;a++){
-      panels[a].width=n*(1+min(t,cap(a)));
-      panels[a].ops.clear();
-    }
-    if(t>d)panels[top+1]=Panel{};
+    spans.resize(owners.size());
+    links.resize(owners.size());
+    buf.resize(width(0));
+    liveCols.resize((buf.size()+63)/64);
+    for(auto& s:rows)record(s.pivot);
   }
   int pos(int key)const{return head(key)*n+indexOf(key);}
   int cap(int a)const{return d-max(1,a);}
   bool live(int key)const{return head(key)<=top&&minimum[indexOf(key)]<=d;}
-  U* get(int key){return panels[head(key)].row(indexOf(key));}
-  void outer(int a,int b,Slice x,Slice y,bool sub=false){
-    if(!x.size||!y.size||a>top||b>cap(a))return;
-    // Trailing terms that cannot fit need neither a multiplication nor storage.
-    if(d<largest)x.trim(d);
-    if(cap(a)-b<largest)y.trim(cap(a)-b);
-    if(!x.size||!y.size)return;
-    (sub?elim:terms)+=U(x.size)*y.size;
-    panels[a].ops.push_back({x.start,y.start,uint16_t(x.size),uint16_t(y.size),b});
-    products++;
-  }
+  int width(int a)const{return n*(1+min(t,cap(a)));}
   void gather(){
     for(int p=0;p<n;p++){
       auto& s=rows[p];
+      int base=plan.xs.size();
       for(int u=s.birth;u<t;u++){
         auto& c=s.coeff[u-s.birth];
-        if(c.subtract.maxHead()>=0){
-          auto& x=s.coeff[t-u].x;
-          for(int a=0;a<=min(top,c.subtract.maxHead());a++){
-            auto left=c.subtract.at(a);if(!left.size)continue;
-            for(int b=1;b<=min(cap(a),x.maxHead());b++)outer(a,b,left,x.at(b),true);
-          }
-        }
-        if(c.y.maxHead()<0)continue;
-        for(int q=p?1:t-u;q<=t-u;q++){
-          auto& x=s.coeff[t-u-q].x;
-          if(x.maxHead()<0)continue;
-          auto emit=[&](const Block& small,const Block& large){
-            auto left=small.at(q);
-            auto arbitrary=small.at(0);
-            // Only the seed has an arbitrary X head. Y can have both terms.
-            for(auto part:{left,arbitrary})if(part.size){
-              auto right=large.at(0);
-              if(right.size){
-                // y>2q leaves another arbitrary head, followed by q.
-                outer(0,q,part,right);
-                for(int k=1;k<=min(d,q);k++){
-                  int b=q%k;
-                  outer(k-b,b,part,right);
-                }
-              }
-              for(int k=1;k<=min(d,large.maxHead()-q);k++){
-                int b=q%k;
-                outer(k-b,b,part,large.at(q+k));
-              }
-            }
-          };
-          emit(x,c.y);
-          if(u)emit(c.y,x); // The symmetric seed has only one orientation.
-        }
+        plan.xs.push_back(c.x.view(plan));
+        if(c.subtract.maxHead()>=0||c.y.maxHead()>=0)
+          plan.tasks.push_back({c.y.view(plan),c.subtract.view(plan),base,t-u,p==0,u==0});
       }
     }
   }
+  void trim(Slice& s,int limit){
+    if(limit>=largest)return;
+    auto page=archive.pages[s.start>>pageBits];
+    int pos=s.start&(pageSize-1);
+    while(s.size&&minimum[page->id(pos+s.size-1)]>limit)s.size--;
+  }
+  void outer(int a,int b,Slice x,Slice y,bool sub){
+    if(!y.size||a>top||b>cap(a))return;
+    trim(x,d);trim(y,cap(a)-b);
+    if(!x.size||!y.size)return;
+    (sub?elim:terms)+=U(x.size)*y.size;
+    ops[a].push_back({x,y,b});
+    products++;
+  }
   void compute(){
 #ifdef GPU
-    archive.publish();
-#else
-    #pragma omp parallel for schedule(dynamic,1)
+    // Small passes do not amortize CUDA startup. Once warm, the
+    // crossover for a single degree is around the sixteenth.
+    if(N>=48&&t>=16){
+      archive.publish();
+      Work w=contract(plan,minimum.data(),n,t,d,spans.data(),packed);
+      terms+=w.terms;elim+=w.elim;products+=w.products;
+      deviceSeconds+=w.milliseconds/1000;
+      return;
+    }
 #endif
+    for(auto& task:plan.tasks)
+      for(int k=0;k<=max(task.degree,task.subtract.last);k++)
+        task.run(*this,plan.xs.data(),plan.offsets.data(),k,d);
+    vector<vector<Cell>> results(top+1);
+    #pragma omp parallel for schedule(dynamic,1) if(t>=30)
     for(int a=0;a<=top;a++){
-      auto& z=panels[a];
-      size_t cells=size_t(n)*z.width;
-#ifdef GPU
-      if(!z.ops.empty()){
-        if(z.buf.size()<cells)z.buf.resize(cells);
-        if(contract(z.ops.data(),z.ops.size(),n,z.width,z.buf.data()))continue;
-        cerr<<"GPU fallback t="<<t<<" a="<<a<<"\n";
-      }
-#endif
-      z.buf.assign(cells,0);
-      // At most one contribution to a cell per outer product. Leave half
-      // the accumulator for one old-pivot and one link update per series.
+      int cols=width(a);
+      vector<U> sums(size_t(n)*cols);
       U count=0;
-      for(auto [left,right,height,width,b]:z.ops){
+      for(auto [l,r,b]:ops[a]){
+        auto [left,height]=l;
+        auto [right,len]=r;
         auto x=archive.pages[left>>pageBits],y=archive.pages[right>>pageBits];
         int lo=left&(pageSize-1),ro=right&(pageSize-1);
-        if(count++>=safe/2){
-          for(U& entry:z.buf)entry%=P;
+        if(count++>=safe){
+          for(U& entry:sums)entry%=P;
           count=1;
         }
         for(int i=0;i<height;i++){
           U c=x->value(lo+i);
-          U* dst=z.row(x->id(lo+i))+b*n;
-          for(int j=ro;j<ro+width;j++)dst[y->id(j)]+=c*y->value(j);
+          U* dst=sums.data()+size_t(x->id(lo+i))*cols+b*n;
+          for(int j=ro;j<ro+len;j++)dst[y->id(j)]+=c*y->value(j);
         }
       }
+      auto& v=results[a];
+      for(int i=0;i<n;i++){
+        int start=v.size();
+        for(int j=0;j<cols;j++){
+          int c=sums[size_t(i)*cols+j]%P;
+          if(c)v.push_back({j,c});
+        }
+        spans[a*n+i]={start,int(v.size())-start};
+      }
+    }
+    for(int a=0;a<=top;a++){
+      for(int i=0;i<n;i++)spans[a*n+i].start+=packed.size();
+      packed.insert(packed.end(),results[a].begin(),results[a].end());
     }
   }
-  void subtract(U* v,int limit,int f,const Block& x){
-    x.visit(limit,[&](int b,int j,int c){v[b*n+j]+=U(f)*c;elim++;});
+  void record(int key){
+    pivots.push_back({pos(key),head(key)+minimum[indexOf(key)]});
+  }
+  void update(int col,U value){
+    buf[col]+=value;
+    liveCols[col/64]|=1ULL<<(col%64);
+  }
+  void subtract(int limit,int f,const Block& x){
+    x.visit(limit,[&](int b,int j,int c){update(b*n+j,U(f)*c);elim++;});
   }
   void process(int key,int stop){
     int a=head(key),i=indexOf(key),m=cap(a);
-    U* v=get(key);
-    V x,y;
+    auto [base,len]=spans[pos(key)];
+    auto& prior=links[pos(key)];
+    if(!len&&prior.empty())return;
+    for(int k=base;k<base+len;k++)update(packed[k].pos,packed[k].value);
+    for(auto [p,f]:prior)subtract(m,f,rows[p].coeff[t-rows[p].birth].x);
+    V x;
+    auto& y=rows[i].coeff[t-rows[i].birth].y.v;
     // Each coordinate receives at most one product per prior pivot.
     for(int p=1;p<stop;p++){
-      auto& s=rows[p];
-      if(head(s.pivot)+minimum[indexOf(s.pivot)]>m)continue;
-      int c=v[pos(s.pivot)]%P;
+      auto [col,cost]=pivots[p];
+      if(cost>m||!buf[col])continue;
+      int c=buf[col]%P;
       if(!c)continue;
-      auto& leading=s.coeff[0].x;
-      subtract(v,m,P-c,leading);
+      auto& s=rows[p];
+      subtract(m,P-c,s.coeff[0].x);
       if(p<n){
         s.coeff[t-s.birth].subtract.v.push_back({key,P-c});
-        v[p]+=c;
+        update(p,c);
       }else{
         s.links.push_back({key,P-c});
         y.push_back({a*stride+p,c});
       }
     }
-    for(int j=0;j<n;j++)if(minimum[j]<=m){
-      int c=v[j]%P;
-      if(c)y.push_back({a*stride+j,c});
-    }
-    for(int b=1;b<=min(t,m);b++)for(int j=0;j<n;j++)if(v[b*n+j]&&b+minimum[j]<=m){
-      int c=v[b*n+j]%P;
-      if(c)x.push_back({b*stride+j,c});
+    // Scan and clear just the touched coordinates, in column order.
+    for(int k=0;k*64<width(a);k++){
+      for(U bits=liveCols[k];bits;bits&=bits-1){
+        int col=64*k+__builtin_ctzll(bits);
+        int c=buf[col]%P;
+        buf[col]=0;
+        if(!c)continue;
+        int b=col/n,j=col%n;
+        if(b+minimum[j]>m)continue;
+        if(b)x.push_back({b*stride+j,c});
+        else y.push_back({a*stride+j,c});
+      }
+      liveCols[k]=0;
     }
     if(stop<n||!x.empty()){
       if(stop>=n){
@@ -313,8 +315,9 @@ struct Layer {
         Item pivot=x.back();
         for(auto u:x)if(cost(u)<cost(pivot))pivot=u;
         if(stop+1>=stride||4*U(stop+1)>=safe)abort();
-        rows.emplace_back(t,key,pivot.k,inv(pivot.v));
         y.push_back({a*stride+stop,pivot.v});
+        record(pivot.k);
+        rows.emplace_back(t,key,pivot.k,inv(pivot.v));
       }
       auto& s=rows[stop];
       for(auto& u:x)u.v=mul(u.v,s.scale);
@@ -323,8 +326,6 @@ struct Layer {
       storage+=series.v.size();
       series.seal();
     }
-    auto& out=rows[i].coeff[t-rows[i].birth].y.v;
-    out.insert(out.end(),y.begin(),y.end());
   }
   void finish(){
     // Leading coefficients of the same degree form a triangular system.
@@ -332,14 +333,15 @@ struct Layer {
       auto& s=rows[p];
       if(live(s.owner))process(s.owner,p);
       for(auto [key,f]:s.links)if(live(key))
-        subtract(get(key),cap(head(key)),f,s.coeff[t-s.birth].x);
+        links[pos(key)].push_back({p,f});
     }
     for(int a=0;a<=top;a++)for(int i=0;i<n;i++)
       if(minimum[i]<=d&&!owners[a*n+i])process(a*stride+i,rows.size());
     for(auto& s:rows){
       auto& c=s.coeff[t-s.birth];
       for(Block* b:{&c.y,&c.subtract}){
-        sort(b->v.begin(),b->v.end(),[](auto l,auto r){return l.k<r.k;});
+        auto less=[](auto l,auto r){return l.k<r.k;};
+        if(!is_sorted(b->v.begin(),b->v.end(),less))sort(b->v.begin(),b->v.end(),less);
         storage+=b->v.size();b->seal();
       }
     }
@@ -360,9 +362,9 @@ void score(){
   for(int r=1;r<=N;r++){
     for(int i=1;i<int(rows.size())&&rows[i].birth+r<=N;i++)
       for(int k=0;k<r;k++)
-        rows[i].coeff[k].x.visit(3,[&](int h,int j,int c){extend(tail[i][r],r-k,h,j,c);});
+        rows[i].coeff[k].x.visit(r-k<=3?r-k:1,[&](int h,int j,int c){extend(tail[i][r],r-k,h,j,c);});
     Counts out;
-    for(int t=0;t<r;t++)rows[0].coeff[t].y.visit(3,[&](int a,int j,int c){
+    for(int t=0;t<r;t++)rows[0].coeff[t].y.visit(r-t<=3?r-t:1,[&](int a,int j,int c){
       if(a)extend(out,r-t,a,j,c);
       else for(int h=1;h<=3;h++)extend(out,r-t,h,j,c);
     });
@@ -380,10 +382,13 @@ void solve(){
     Layer l(t);l.gather();g+=omp_get_wtime()-tm;
     tm=omp_get_wtime();l.compute();c+=omp_get_wtime()-tm;
     tm=omp_get_wtime();l.finish();f+=omp_get_wtime()-tm;
-    if(t%10==0)cerr<<"degree="<<t<<" B="<<rows.size()<<" updates="<<terms+elim
+    if(t%10==0||t==N-1)cerr<<"degree="<<t<<" B="<<rows.size()<<" updates="<<terms+elim
                     <<" prep="<<g<<" run="<<c<<" finish="<<f<<"\n";
   }
   score();
+#ifdef GPU
+  cerr<<"device seconds="<<deviceSeconds<<"\n";
+#endif
   if(archive.directory)cerr<<"peak scratch KiB="<<archive.pages.size()*(archive.bytes/1024)<<"\n";
   rusage u;getrusage(RUSAGE_SELF,&u);
   cerr<<"N="<<N<<" B="<<rows.size()<<" terms="<<terms<<" elim="<<elim<<" outer="<<products<<" stored="<<storage<<" time="<<omp_get_wtime()-start<<" KiB="<<u.ru_maxrss<<"\n";
