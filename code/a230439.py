@@ -205,7 +205,7 @@ def main():
     N = int(args[0])
     CACHE.mkdir(exist_ok=True)
     with open(SEED, newline='') as fh:
-        seed = [0] + [int(r['F']) for r in csv.DictReader(fh)]
+        seed = [0] + [int(r['F']) for r in csv.DictReader(fh)][:144]  # renewal seed: n <= 144
     f = direct(N) if '--direct' in sys.argv or N < len(seed) else renewal(N, seed)
     print('n,F')
     for n in range(1, N + 1):

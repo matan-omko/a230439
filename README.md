@@ -17,7 +17,7 @@ so $F(n)\sim c\lambda^n$, and $\rho$ is the only singularity on $|z|=\rho$. Lean
 | [`paper/`](https://github.com/matan-omko/a230439/tree/main/paper) | Manuscript: Typst source `proof.typ` and figure source `diagram.py` |
 | [`lean/`](https://github.com/matan-omko/a230439/tree/main/lean) | Lean 4 formalization (`Seaweed.main_result`, `Seaweed.dominant_pole`) and the numerics cited on page 5 |
 | [`code/`](https://github.com/matan-omko/a230439/tree/main/code) | Exact computation of $F(1..N)$: modular solver + CRT driver |
-| [`data/values.csv`](https://github.com/matan-omko/a230439/blob/main/data/values.csv) | $F(n)$ for $n\le144$ |
+| [`data/values.csv`](https://github.com/matan-omko/a230439/blob/main/data/values.csv) | $F(n)$ for $n\le200$ |
 
 ## Build and run
 
@@ -40,7 +40,7 @@ python3 code/a230439.py 100 > F100.csv
 python3 code/a230439.py 60 | diff - <(head -61 data/values.csv) && echo OK    # test, ~10 s
 ```
 
-The values for $n\le100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt); those through 144 come from this code (CRT over 24-bit primes, 141–144 via the renewal interval). They are not inputs to the proof.
+The values for $n\le100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt); those through 200 come from this code (CRT over 24-bit primes, 141–200 via the renewal interval). They are not inputs to the proof.
 
 ## Credits and license
 
