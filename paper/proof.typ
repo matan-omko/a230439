@@ -250,9 +250,27 @@ The exact values give numerical estimates of the prefactors, not certified: $C_A
 
 The counts are computed by Panyushev's reduction [Pa] on pairs of residual compositions. For unequal head parts $q < y$, put $d = y - q$ and $b = q mod d$; drop $q$ and replace $y$ by the two parts $d - b$ and $b$, omitting zeros. This preserves the index and, in B, C, D, the tail. Equal heads split off a summand of positive index (in B, C, D they isolate a pin-free prefix). A type A pair is Frobenius when it reduces to $((1),(1))$; a forest when it reaches an empty short row opposite $1^k$, or in D with $r$ free opposite $1^* (2 | 3)$.
 
-A dynamic program processes all residual pairs by remaining budget. At each budget and grade it keeps an incremental echelon basis of suffix distributions modulo a 24-bit prime, so pairs with equal continuations are merged. One set of forest passes, split by deficit parity $K_e, K_o$ and the free-last channel $H$, serves B, C and D:
+The dynamic program works modulo a 24-bit prime. Type A uses an echelon basis of suffix distributions for each remaining budget and odd count. One set of forest passes serves B, C and D. Write $K_e, K_o$ for the ordered counts with every tail vertex pinned, by parity of the positive deficit $k$, and $H$ for odd $k >= 3$ with the last vertex free, before choosing signs. Then
 $ N_B = N_C = K_e + K_o, quad N_D (r) = 2 K_e (r) - K_o (r-1) + 2 H(r) + X(r). $
 The factor 2 is the fork sign of the full row; a full row ending in a singleton has only one sign. With even deficit those configurations correspond to $K_o (r-1)$ by removing that singleton, and with odd deficit a final singleton would isolate the free vertex. The kernels use AVX2 and OpenMP, with an optional CUDA path.
+
+== Folding a forest into a path
+
+Double every part of both rows. Append $T_k = (1, underbrace(2 dots 2, k-1), 1)$ to the short row, or $T_(k-1)$ followed by a part 2 for $H$. This gives a bijection onto type A paths on $2r$ vertices with the indicated ending and all other parts even. The first singleton marks the split, so removing the ending and halving recovers both rows. Both odd parts lie in the ending, leaving the prefix ungraded.
+
+Indeed a doubled reversal exchanges copies across each old edge and joins the two copies of each odd centre. The final 2 for $H$ likewise joins the copies of the free vertex. Before adding the twos between pins, a cycle or a pinless path lifts to closed components, and a one-pin path to a strand between copies of its pin. The twos concatenate these strands in order. Conversely the exposed ends lie consecutively on the boundary of the unfilled side, so their matching is noncrossing. A path joining pins $i < j$ would give two strands between their copies, the inner one joining ends $2i$ and $2j-1$. All intervening ends match internally. The added twos pair this entire interval internally too, closing a cycle.
+
+== Sharing suffixes across ranks
+
+Let $X_0$ be the sum of all words in positive parts, including the empty word. Start with $X_0 ⊗ X_0$ and give each reduction weight $z^q$. Degree plus the weight of either word is invariant, so terms exceeding the budget on either side may be discarded. A terminal of degree $t$ and remaining weight $k$ counts at rank $t+k$. Only the word weight determines deficit parity.
+
+Put the row losing its head first, restoring the other orientation by symmetry. Group the results by its suffix $X_i$ and the new opposite head $a = d-b$. The opposite suffix is either $X_j$ directly or, for $b>0$, the letter $b$ followed by $X_j$. Factor the row $R_(i a)$ of coefficients of the latter words over formal series,
+$ R_(i a) = sum_(p>0) L_(i a,p) C_p, quad X_p = sum_(b,j) C_(p,b j) b X_j. $
+Thus $L_(i a,p)$ adds to the coefficient of the direct suffix $X_p$. The word equations are well defined by length.
+
+At degree $t$ the reductions use only earlier degrees since $q>0$. Subtract known products and eliminate against $C_p(0)$ in creation order. When a residual first survives at degree $w$ with pivot coefficient $c$, define the new $C_p$ as the *whole residual series* divided by $c z^w$. Its originating row has multiplier $c z^w$, and all other multipliers of this pivot start at degree at least $w$. Hence at $t>w$ first extend these originating rows in creation order to obtain $[z^(t-w)] C_p$. Each uses only earlier pivots, even for equal birth degrees. The remaining rows can now be eliminated.
+
+For truncation, bound the cost of $X_j$ below by zero for $j=0$ and one otherwise. Refine by taking the minimum of $s+b$ plus the child bound for each known term $z^s b X_i$, charging at least $s+1$ for unseen degrees from $s$ onwards. Coordinates over budget may be filled with zeros in a pivot, since every later elimination uses that same extension and keeps the residual. Only $X_0$ contains the empty word, so it suffices to test its partner against $1^k$ and $1^* (2 | 3)$.
 
 == Certificates
 
@@ -323,7 +341,7 @@ The project uses Lean 4.19.0 and Mathlib v4.19.0. Every theorem below depends on
 
 *Formal:* the index formula from the matrix definitions, with the explicit spans of Section 02; the meander, forest and fork criteria; the identification of each count with its model; the renewal and comparison identities; existence and uniqueness of $rho$ with $lambda > 1.74$; the uniform exponential estimate, the simple dominant pole on a common disk and the ratio limits.
 
-*Outside Lean:* the identification of those spans with Kostant cascades (a standard computation), the interval $1.748648520 < lambda < 1.7486485248$ (a certified integer computation), the exact values beyond what Lean evaluates (the program of Section 07 with its CRT and interval certificates, cross-checked as described), and the numerical prefactors, which are estimates.
+*Outside Lean:* the fold and series algorithm of Section 07, the identification of those spans with Kostant cascades (a standard computation), the interval $1.748648520 < lambda < 1.7486485248$ (a certified integer computation), the exact values beyond what Lean evaluates (the program of Section 07 with its CRT and interval certificates, cross-checked as described), and the numerical prefactors, which are estimates.
 
 #v(14pt)
 #section[09   /   OPEN PROBLEMS][What remains]
