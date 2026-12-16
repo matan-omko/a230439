@@ -1,35 +1,149 @@
-# Exact computation of F(n)
+# Exact Frobenius seaweed counts
+
+From the repository root, run
 
 ```sh
-python3 a230439.py N [--direct] [--gpu] > F.csv     # exact F(1..N), 1 <= N <= 200, CSV "n,F"
+python3 code/a230439.py --type A 60
+python3 code/a230439.py --type B 60
+python3 code/a230439.py --type C 60
+python3 code/a230439.py --type D 60
+python3 code/a230439.py --test
 ```
 
-Needs g++ (C++17, OpenMP), an AVX2 CPU and Python 3.8+. `solver.cpp` computes $F(1..N) \bmod p$ for one prime $p<2^{24}$ fixed at compile time and one parity of $n$ (env `PARITY=0|1`; the two halves need about half the memory each). `a230439.py` compiles it per prime, runs the passes it needs, and combines them exactly. Binaries, bound tables and residues are cached in `cache/` (gitignored); an interrupted run resumes at the last finished pass, and a pass at budget $N$ serves every smaller $N$. Delete `cache/` after editing the sources.
+Each typed invocation prints CSV `r,F` through the requested size, at most 200.
+A uses composition size $r$ (Lie type $A_{r-1}$). B and C start at rank 1,
+D at rank 2. Counts are ordered standard pairs for fixed Bourbaki roots.
+Omitting `--type` preserves A's `n,F` header and the original Pages check
+`python3 code/a230439.py 60 | diff - <(head -61 data/values.csv)`.
+The new `--test` uses a temporary cache and checks every type through 32 against
+the CSVs and the independent small-rank counts. It takes about 8 seconds here.
 
-Measured on a shared 24-core laptop, one prime and one parity: N = 150 takes about 2 min and 3 GB, N = 160 about 4 min and 5 GB. Work grows roughly like $N^{12}$; N = 200 is projected at 45 min and 30–35 GB per pass, about 9–11 h for the 12 passes. jemalloc is preloaded when installed.
+Use Python 3.8+, g++ with C++17 and OpenMP, and an AVX2 CPU. The driver
+preloads jemalloc when installed. `--gpu` adds nvcc, CUDA and a compatible
+GPU. Allow at least 10 GiB free VRAM. The GPU default is four host threads.
+Set `OMP_NUM_THREADS` to override the thread count.
 
-**GPU.** `--gpu` compiles `solver.cpp -DGPU` with the CUDA kernels in `gpu.cu` (round 6; CUDA 13.1, `nvcc -arch=native`; about 10 GB of free VRAM). Jobs above $6.5\cdot10^5$ estimated updates go to the GPU, which caches whole input columns (7 GiB), joins them by row, builds its own product lists and batches up to 16 jobs per submission; CPU workers run the small jobs and consume packed GPU results while the device runs, inserting new pivots with AVX2. Above N = 180 an output that overflows the residual buffer is detected before more work is staged and its row range is halved and resubmitted (`TEST_RESIDUAL_LIMIT=k` forces this path for testing). Residues are identical, so CPU and GPU passes share `cache/`. With 4 threads (the `--gpu` default) on an RTX 5070 Ti Laptop GPU, round 6 is about 3.5× faster than round 5: an N = 150 pass takes about 21 s using about 1.3 CPUs, and all 12 passes at N = 200 are projected at 1.4–1.7 h on a quiet machine.
+Each completed modular pass is published atomically in `code/cache/`.
+Rerun the command to resume. Larger budgets serve smaller ones. CPU and GPU
+residues are interchangeable. B, C and D reuse all forest passes. The driver
+also caches binaries and certificate tables. Clear the cache after changing
+the algorithm or encoding. Rank 200 can require tens of GiB of host memory
+for A and substantially more for forests, including with CUDA.
+
+## One reduction, two boundaries
+
+At remaining budget $d$, each space $B[d,o]$ is an incremental echelon
+basis of suffix distributions by grade. Entries store the head and a
+smaller-budget suffix id, with a separate empty word. The tensor is stored
+as $E+E^T$, where each basis row has a partner distribution in $E$.
+For unequal heads $q<y$, subtract $q$ from both weights, delete $q$ and
+replace $y$ by $(y-q-b,b)$ with $b=q\bmod(y-q)$, dropping a zero part.
+Thus the consumed weight is $N-d$. This contraction preserves the tail.
+
+The template policy supplies `total`, `grade(head)`, `seed()` and `score(d)`.
+A job with new head $a$ and opposite grade $o$ owns destination
+$B[d-a,\mathrm{total}-o-\mathrm{grade}(a)]$. Jobs write distinct spaces,
+rows are immutable after insertion, and terminal scoring precedes release.
+
+* **Paths** grades by odd parts, with total 2. Start with all suffixes of
+  weight at most $N$ in grades $0+2$ or $1+1$. These give the even and odd
+  passes. Only the exact pair $((1),(1))$ scores at rank $N-d+1$.
+  Endpoint mode changes the seeds to count paths with prescribed end cuts.
+* **Forests** uses one grade and all compositions including the empty word.
+  Equal heads die. Score an empty row against $1^k$ for $K_e,K_o$ by
+  positive deficit parity and against $1^*(2|3)$ for $H$ at odd $k\ge3$.
+  The latter permits one free final vertex. Memoize these two evaluations by
+  suffix id and weight $k$. Each scores at $N-d+k$. Retain an empty row's
+  partner until scoring even though it cannot reduce further.
+
+B and C have identical indices under the omitted-root correspondence of
+[Panyushev and Yakimova](https://arxiv.org/abs/1601.00305). Each path of a
+valid forest contains exactly one pin in the short row's missing tail.
+For D, even deficits pin the entire tail, odd deficits leave its last vertex
+free. The two full-row signs coincide on a final singleton. Removing this
+singleton gives the subtraction below. Two full rows give an alternating
+cycle with opposite signs, counted by halving every part. The ordered totals are
+
+$$F_B=F_C=K_e+K_o,\qquad
+F_D(r)=2K_e(r)-K_o(r-1)+2H(r)+[2\mid r]2F_A(r/2).$$
+
+D uses the published exact A table through 100 for the crossing term.
+
+All types share 24-bit modular arithmetic, 256-id pages, lifetime slabs,
+AVX2 updates and pivot insertion. CUDA receives the same job layout,
+joins page ranges by row, applies products and old pivots, and returns
+packed coefficients and residuals. Large outputs can be split by row.
+Unrepresentable device jobs fall back to the CPU. Device allocations total
+about 9.55 GiB before CUDA context overhead. Four transfer buffers pin
+1.5 GiB on the host. No invariant requires identical pivots across primes.
 
 ## Exact reconstruction
 
-- **Direct** ($N\le144$, or `--direct`): CRT over the $k$ largest 24-bit primes, with $k$ minimal such that their product exceeds an upper bound on $F(n)$ for all $n\le N$: the number of pairs with disjoint proper cuts and two odd blocks (7 primes at 144, 9 at 200). Each result is the unique residue class representative in $(0,\text{bound}]$.
-- **Renewal** ($144<N\le200$): $F(1..144)$ from `../data/values.csv` seed an integer interval for each later $F(n)$, so fewer primes are needed (5 at 160, 6 at 200). The interval widths do not depend on the unknown values, so the prime count is fixed before any pass; afterwards every $F(n)$ is checked to lie in its interval, and the seed is checked against every residue.
+The driver reconstructs **one orientation** of each forest channel by
+dividing the ordered residues by two modulo each odd prime. It combines
+residues incrementally. At rank $n$ it adds primes until the product $P$
+exceeds the integer interval width $u-l$, rechecking earlier coefficients
+against every new prime. The unique candidate $l+((x-l)\bmod P)$ must be
+at most $u$. Counts through 80 are checked against the CSVs when available.
 
-### The renewal interval
+### Direct prefix and tail bounds
 
-Splitting a path at its first joint gives, with $X(z)=\sum_{k\ge0}F_{k+1}z^k$ and the joint-free series $G,E,M$ of the proof (page 2), $X = G + 2E^2 + M(X-G)$. Multiply by $1-qz$ with $q = F_s/F_{s-1}$ ($s=144$) and take the coefficient of $z^{h}$, $h=n-1$:
+The first 64 coefficients are recomputed directly from the same passes
+(three primes at 64). `--direct` extends this method to all ranks, using
+nine primes at 200. A counts disjoint proper cuts with two odd parts.
+For forests let $m=n-k$ be the short endpoint. Record the cuts through
+$m$, including that endpoint. Fix the first colour by row swap, taking
+one empty prefix when $m=0$. The last cut determines the short row.
 
-$$F_n = qF_{n-1} + G_h - qG_{h-1} + 2\big((E^2)_h - q(E^2)_{h-1}\big) + \sum_{i=1}^{h} M_i\big(F_{n-i} - qF_{n-i-1} - G_{h-i} + qG_{h-i-1}\big).$$
+After a cut the endpoint difference $d$ has the parity of the number $h$
+of completed odd blocks. Each odd centre needs a separate exposed end
+or it would already be stranded without a pin. Thus $h\le d$.
+A same-colour step of length $x$ adds $x\bmod2$ odds. A switch adds
+$(h+x)\bmod2$ and requires $x\ge h$. These rules give the direct prefix bound.
 
-$G$ and $E$ are bounded between 0 and integer upper bounds; $M_i$ is exact for $i\le64$ and bounded by $[0, \overline M_i]$ beyond, taking both signs of its multiplier into account. For $n\le200$, a term with an uncertain multiplier only involves $F_j$ with $j\le s$, so the unknown values only translate the interval. All arithmetic is exact integer arithmetic; the answer is $a+((r-a) \bmod P)$ for the interval $[a,b]$ and CRT residue $r$ mod $P$, checked against $b$.
+Let $m+j$ be the first full cut beyond $m$. For fully pinned tails all
+subsequent parts are singletons. Counting the $k$ odd parts forces
+$j=h$ or $h+1$, with $1\le j\le k$. For $H$ there are $k-2$ odd parts
+and $h\le k-2$. Either $j=k$ with $k=h+2$ or $h+3$, or the subsequent
+parts are ones ending in 2 or 3, with $j=h$ or $h+1$. There are at most
+four endings. When $k=h+2$ or $h+3$, the final part must fit in $k-j$,
+leaving at most three subsequent-part possibilities plus $j=k$.
 
-- **Exact $M_1..M_{64}$**: `solver N endpoint` counts gap words from row A to any cut, $D = M + MD$; three primes, checked against the disjoint-cut bound.
-- **Upper bounds** (`bounds.cpp`, window $L=22$): sweep completed blocks in endpoint order, holding the matching of open ends in the exposed interval. A same-side step appends a block; a crossing step joins the exposed matching against a rainbow and rejects internal cycles. Past exposure $L$ the matching is forgotten and only parity and odd-block count are kept. Forgetting connections never rejects an acyclic graph, so every genuine pair is counted. Mode `g` bounds $G$; mode `em` requires an initial cut and bounds $E$ and $M$ (both initial sides counted, so halved). The tables take about 30 s and are cached.
+### Renewal bounds
 
-## Solver
+Write $F=J+T/(1-M)$, indexing $F,J$ by rank and $E,M$ by gap count.
+For A, $J=zG$ and $T=2zE^2$ as in the paper. For each half-channel,
+take the last adjacent opposite cuts **through $m$**. The prefix is an
+A path ending in a cut, since all earlier vertices must reach the shared
+vertex to reach a pin. Gluing it back preserves the deficit and all pins.
+The joint-free remainder has positive short endpoint and prescribed first
+colour. Thus $J$ counts joint-free forests up to row swap, and
+$T=IE$ with $I$ counting these restricted remainders, $0\le I\le J$.
+This split works separately for both parities and the free-last channel.
 
-Let $A(d,o)$ be the sum of all compositions with part sum at most $d$ and $o$ odd parts. At budget $N$ start from the symmetric tensor $A(N,0)\otimes A(N,2) + A(N,2)\otimes A(N,0) + A(N,1)\otimes A(N,1)$: a path has exactly two fixed points, i.e. two odd parts in total. At layer $d$ the coefficient of $(1)\otimes(1)$ is $F(N-d+1)$, and every other pair with equal heads dies. For unequal heads $q<y$, move to layer $d-q$: delete $q$ and replace $y$ by $(a,b)$, omitting $b=0$, where $k=y-q$, $b=q \bmod k$, $a=k-b$. Even $n$ use only the first two summands, odd $n$ only the third.
+`bounds.cpp` sweeps completed blocks, rejecting switches of distance one
+within the joint-free word. It splices exposed ends along each reversal,
+rejecting cycles and, in forests, paths joining permanent ends. Beyond the
+window (22 for A, 12 for forests) it forgets connections. Unknown ends
+cannot cause a rejection. Exposure parity and the odd count survive.
+When exposure equals the odd count in a forest, all ends are permanent.
+Every genuine word survives. Apply the same tail bounds to these prefixes.
+Checked 256-bit additions abort on overflow. The endpoint solver counts
+$D=M+MD$ through 64 using three primes and the A direct bound, giving
+exact $M_1,\ldots,M_{64}$ by triangular subtraction.
 
-For each budget $d$ and odd count $o$, $B[d,o]$ is a growing echelon basis of suffix distributions, each row written by first letter plus the id of a suffix row at a smaller budget; row 0 is $A(d,o)$. The tensor is $E+E^T$ with $E=\sum_{o,i} B[d,o][i]\otimes E[d,o][i]$. A layer is assembled from all pairs of source rows; new suffixes are reduced against existing pivots and independent remainders become new rows. Old rows are never rewritten and every insertion goes to a strictly smaller budget, so jobs with different $(a,o)$ run in parallel. Pivots may differ between primes; CRT needs no rank assumption.
+Take $a/b=F_{64}/F_{63}$ for A and $0/1$ for forests. With $\Delta_j=bF_j-aF_{j-1}$,
 
-Storage and kernels: rows are stored in pages of up to 256 suffix ids (one byte offset, three bytes residue); slices are grouped by last possible use and freed as soon as they die; each 32-row task updates 16 rows at a time with four AVX2 vectors; deferred pivot updates are applied in descending 256-column strips so the accumulator stays within 32 KiB.
+$$\Delta_n=b(J+T)_n-a(J+T)_{n-1}
+ +\sum_{i=1}^{n-1}M_i(\Delta_{n-i}-bJ_{n-i}+aJ_{n-i-1}).$$
+
+Every earlier $F$ is exact by induction. Bound unknown pieces between zero
+and their majorants, allowing both signs of the multiplier for uncertain
+$M_i$. No growth-rate estimate enters the proof. Replaying A's exact table
+gives maximum width below $2^{143.64}$ (six primes).
+For forests write $U=\bar J+\bar J\bar E$ and recursively majorize
+$F$ by $R=U+\bar M R$, using the exact initial middle coefficients.
+The width is at most the corresponding coefficient of
+$U+\bar M\bar J+\bar M_{>64}R$. Its maximum through 200 is below
+$2^{167.74}$, less than the product of seven primes. This bound is
+independent of the unknown forest counts.
