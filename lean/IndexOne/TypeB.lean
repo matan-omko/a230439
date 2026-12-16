@@ -5,7 +5,7 @@ import IndexOne.Marked
 Ordered pairs of omitted-root indicators. We check the whole word when
 irreducible. Otherwise we check the prefix by A and the normalized suffix
 by the B/C terminal procedure. The correspondence between this test and
-the Lie index is mathematical input (bcd/PROOF-B-C.md), not an axiom in Lean.
+the Lie index is proved in MatrixCanonical for the split matrix model.
 -/
 
 noncomputable section
@@ -176,11 +176,14 @@ theorem renewal (n : ℕ) :
     ordered n = TypeC.H n + 2 * ∑ i ∈ Finset.range (n+1), TypeC.L i * V (n-i) := by
   rw [equal_C, TypeC.renewal]
 
+def model : Boundary :=
+  { TypeC.model with ordered := ordered, renewal := renewal }
+
 theorem main_result :
     ∃ ρ : ℝ, IsRoot ρ ∧ (∀ x, IsRoot x → x = ρ) ∧ 87/50 < ρ⁻¹ ∧
       0 < TypeC.constant ρ ∧ ∃ θ B : ℝ, 0 < θ ∧ θ < 1 ∧ 0 ≤ B ∧
-        ∀ n : ℕ, |(ordered n : ℝ) / (ρ⁻¹)^n - TypeC.constant ρ| ≤ B * θ^n := by
-  simpa only [equal_C] using TypeC.main_result
+        ∀ n : ℕ, |(ordered n : ℝ) / (ρ⁻¹)^n - TypeC.constant ρ| ≤ B * θ^n :=
+  model.main_result
 
 theorem dominant_pole {ρ : ℝ} (hs : IsRoot ρ) :
     ∃ R : ℝ, ρ < R ∧ ∃ h : ℂ → ℂ, AnalyticOnNhd ℂ h {z | ‖z‖ < R} ∧
@@ -188,10 +191,7 @@ theorem dominant_pole {ρ : ℝ} (hs : IsRoot ρ) :
         HasSum (fun n : ℕ => (ordered n : ℂ) * z^n)
           (h z + (TypeC.constant ρ : ℂ) / (1 - z / ρ))) ∧
       (∃ hm : MeromorphicAt (fun z => h z + (TypeC.constant ρ : ℂ) / (1 - z / ρ)) (ρ : ℂ),
-        hm.order = ((-1 : ℤ) : WithTop ℤ)) := by
-  simpa only [equal_C] using TypeC.dominant_pole hs
+        hm.order = ((-1 : ℤ) : WithTop ℤ)) :=
+  model.dominant_pole hs
 
 end Seaweed.TypeB
-
-#print axioms Seaweed.TypeB.main_result
-#print axioms Seaweed.TypeB.dominant_pole

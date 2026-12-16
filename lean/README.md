@@ -4,6 +4,24 @@ The theorem proves a pure exponential asymptotic with an exponentially small rel
 
 The Lean project uses **Lean 4.19.0** and **Mathlib v4.19.0**. All proofs, including the finite witness check, are included. The input to the counting theorem consists of two arbitrary cut sets and the single-orbit condition on the product of their block reversals.
 
+## Common rank theorem
+
+Start at [MatrixCanonical.lean](IndexOne/MatrixCanonical.lean) for the matrix theorem and [Canonical.lean](IndexOne/Canonical.lean) for the root formula. `Seaweed.Family.canonical` joins the executable test, exact rank counts, two all-index formulas, generating functions and dominant-pole asymptotics for A, B, C and D. All inputs are pairs of length-$r$ Boolean rows. True means a cut or omitted root. The type A size is $r+1$. Low ranks contribute zero below 1 in B/C and below 2 in D.
+
+[ClassicalIndex.lean](IndexOne/ClassicalIndex.lean) defines the index by coordinate-root ranks. [RootCounts.lean](IndexOne/RootCounts.lean) spells out the analytic conclusions in `Family.uniform`. [IndexPolynomial.lean](IndexOne/IndexPolynomial.lean) reconstructs the whole polynomial from $r+1$ odd evaluations. Its `recover_A` gives the original sequence at the constant term. [Executable.lean](IndexOne/Executable.lean) exposes the Boolean algorithms.
+
+## From the matrix bracket
+
+[MatrixSeaweed.lean](IndexOne/MatrixSeaweed.lean) defines four families by generating Lie subalgebras from explicit matrices. [Kirillov.lean](IndexOne/Kirillov.lean) defines the index to be the minimum stabilizer dimension. The Lie algebra of the empty type A pair is zero.
+
+**Type A is complete over every field of characteristic zero.** Start with [LineCanonical](IndexOne/LineCanonical.lean). `Standard.Line.canonical` uses the intersection of the trace-zero upper and lower block parabolics in the original order. [LinePattern](IndexOne/LinePattern.lean) proves equality with the generated matrix algebra after interchanging the generator rows. [IndexDescent](IndexOne/IndexDescent.lean) extends the real proof via rational structure constants. [LineTheorem.lean](IndexOne/LineTheorem.lean) proves `Standard.Line.matrix_index` for every pair. Its `orbit` theorem identifies the existence of a nondegenerate Kirillov form with a single orbit for the product of block reversals. Theorems `count_nondegenerate`, `distribution` and `asymptotics` give the original count, the full distribution and the generating function with its dominant pole. The two inequalities are in [LineUpper](IndexOne/LineUpper.lean) and [LineLower](IndexOne/LineLower.lean).
+
+**All four split families over every field of characteristic zero.** [MatrixCanonical](IndexOne/MatrixCanonical.lean) proves `Standard.matrix_index` on the intersection of the upper and lower parabolics in that order, with no restriction on the pair. `Standard.canonical` counts all indices and supplies the generating functions and asymptotics. [MatrixRank](IndexOne/MatrixRank.lean) also states the theorem as dimension minus maximum rank of the commutator matrix in any basis.
+
+**B, C and D.** [BCDPattern](IndexOne/BCDPattern.lean) and [BCDStandardFlags](IndexOne/BCDStandardFlags.lean) identify the generated algebra by the form equation and two coordinate flags. [BCDFlagFork](IndexOne/BCDFlagFork.lean) checks the fork convention and isotropy. [BCDIndexTransport](IndexOne/BCDIndexTransport.lean) gives the index formula in Mathlib's split classical models.
+
+[BCDUpper](IndexOne/BCDUpper.lean) and [BCDLower](IndexOne/BCDLower.lean) construct the two inputs of [LieIndexTheorem](IndexOne/LieIndexTheorem.lean). `Standard.matrix_split` supplies both for every pair over an `RCLike` field. `Standard.remainingData` consequently proves the earlier obligation in [MatrixTransfer](IndexOne/MatrixTransfer.lean). [BCDRational](IndexOne/BCDRational.lean) gives rational structure constants. `Standard.tyj` proves the previously assumed formula in [LieTransfer](IndexOne/LieTransfer.lean) for the standard matrix family over every characteristic-zero field.
+
 ## Verify
 
 With Git and the Lean toolchain manager Elan installed, run the following in this directory. The first run needs network access for dependencies, pinned in `lake-manifest.json`.
@@ -47,7 +65,7 @@ The Lean formula for the prefactor uses $\sum_k kM_k\rho^k=\rho M'(\rho)$. The s
 | [Exponential.lean](IndexOne/Exponential.lean) | A general renewal theorem proved by a contraction of power series coefficients |
 | [Asymptotics.lean](IndexOne/Asymptotics.lean) | `Seaweed.main_result`, including the exponential estimate, the ratio limit and the root limit |
 | [Pole.lean](IndexOne/Pole.lean) | `Seaweed.dominant_pole`, a continuation to a larger disk with exactly one singularity, of order −1 |
-| [TypeC.lean](IndexOne/TypeC.lean), [TypeB.lean](IndexOne/TypeB.lean), [Marked.lean](IndexOne/Marked.lean), [TypeD.lean](IndexOne/TypeD.lean) | Types B, C, D (**never compiled**); see [bcd/README.md](../bcd/README.md) |
+| [TypeC.lean](IndexOne/TypeC.lean), [TypeB.lean](IndexOne/TypeB.lean), [Marked.lean](IndexOne/Marked.lean), [TypeD.lean](IndexOne/TypeD.lean) | Compiled finite models in types B, C, D. See [bcd/README.md](../bcd/README.md) |
 
 The internal sequence `Seaweed.F k` counts gap words of length $k$. In the notation of the question this is $F(k+1)$. The final theorem uses `Seaweed.indexOnePairs n` at the original index $n$. Only positive sizes are relevant.
 
@@ -69,3 +87,27 @@ g++ -O3 -std=c++17 Fold.cpp -o fold && ./fold
 
 - `coarse.py` independently proves $1.74<\lambda<1.76$ by prefix and suffix enumeration with exact rational bounds (about 25 s).
 - `Fold.cpp` checks the eight-decimal enclosure (about 25 s, 0.7 GB).
+
+
+For a small calculation after the build, use the following in a Lean file.
+
+```lean
+import IndexOne
+open Seaweed
+
+#check Family.canonical
+#check Standard.Line.canonical
+#check Standard.Line.parabolic_orbit
+#check Standard.Line.matrix_index
+#check Standard.Line.asymptotics
+#check Family.Split.canonical
+#check Standard.remainingData
+#check Standard.tyj
+#check Standard.matrix_index
+#check Standard.canonical
+#print axioms Standard.canonical
+#eval (List.range 9).map fun r =>
+  (r, Exec.total .A r, Exec.total .B r, Exec.total .C r, Exec.total .D r)
+```
+
+The final tuple should be `(8, 586, 512, 512, 584)`. This reference procedure checks all $4^r$ ordered pairs.

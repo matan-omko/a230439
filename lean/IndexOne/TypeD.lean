@@ -75,7 +75,8 @@ theorem renewal (n : ℕ) :
   unfold ordered Normal J
   simp only [Nat.card_sum, Nat.card_prod, Nat.card_sigma,
     Nat.card_eq_fintype_card (α := Bool), Fintype.card_bool]
-  rw [← Fin.sum_univ_eq_sum_range] <;> rfl
+  rw [← Fin.sum_univ_eq_sum_range]
+  rfl
 
 private theorem single_irred : Irred [some true] := by
   intro u v h j
@@ -92,7 +93,7 @@ theorem initial_witness : 0 < I 3 := by
   let c : Code 3 := ⟨⟨1,by decide⟩, ⟨[some true],rfl,single_irred,by decide +kernel⟩,
     ⟨[],hs⟩,false,⟨1,by decide⟩⟩
   let b : Board 3 := ⟨false,w,rfl,trivial⟩
-  have valid : Valid false w := ⟨rfl,single_irred⟩
+  have valid : Valid false w := ⟨by decide +kernel,single_irred⟩
   let t : Terminal 3 := ⟨b,valid,⟨false,0,c⟩,rfl⟩
   have ht : Nonempty (Initial 3) := ⟨⟨t,by change 0 < 1; decide,rfl⟩⟩
   exact Nat.card_pos_iff.mpr ⟨ht,inferInstance⟩
@@ -105,7 +106,9 @@ private theorem packet_bound (n : ℕ) :
   have inj : Function.Injective f := by
     intro b d h
     have e := (hf b).symm.trans ((congrArg (unpack n) h).trans (hf d))
-    exact Subtype.ext (Prod.ext (congrArg Prod.fst e) (Subtype.ext (congrArg Prod.snd e)))
+    have e₁ := congrArg Prod.fst e
+    have e₂ := congrArg Prod.snd e
+    exact Subtype.ext (Prod.ext e₁ (Subtype.ext e₂))
   have hle : (Nat.card (Terminal n) : ℝ) ≤ Nat.card (Packet n) :=
     Nat.cast_le.mpr (Nat.card_le_card_of_injective f inj)
   unfold Packet at hle
@@ -170,51 +173,23 @@ theorem I_sum : Summable (fun n => (I n : ℝ) * (50/87 : ℝ)^n) := by
     exact ht.trans (Nat.le_add_left _ _)
   exact mul_le_mul_of_nonneg_right (Nat.cast_le.mpr h) (by positivity)
 
-private theorem positive {ρ : ℝ} (hs : IsRoot ρ) :
-    0 < ∑' n, (I n : ℝ) * ρ^n := by
-  have hρ := hs.1
-  have hi : Summable (fun n => (I n : ℝ) * ρ^n) :=
-    Summable.of_nonneg_of_le (fun _ => by positivity)
-      (fun n => mul_le_mul_of_nonneg_left (pow_le_pow_left₀ hρ.le (root_bound hs).le n)
-        (Nat.cast_nonneg _)) I_sum
-  exact hi.tsum_pos (fun _ => by positivity) 3
-    (mul_pos (Nat.cast_pos.mpr initial_witness) (pow_pos hρ 3))
+def model : Boundary :=
+  ⟨ordered, J, I, renewal, J_sum, I_sum, ⟨3,initial_witness⟩⟩
 
-def constant (ρ : ℝ) : ℝ :=
-  2 * (∑' n, (I n : ℝ) * ρ^n) * (∑' n, (E n : ℝ) * ρ^n) /
-    (∑' n : ℕ, (n : ℝ) * ((M n : ℝ) * ρ^n))
+def constant (ρ : ℝ) : ℝ := model.constant ρ
 
-/-- Type A supplies the kernel, the incoming series and all root witnesses. -/
 theorem estimate {ρ : ℝ} (hs : IsRoot ρ) :
     0 < constant ρ ∧ ∃ θ B : ℝ, 0 < θ ∧ θ < 1 ∧
-      ∀ n, |(ordered n : ℝ) * ρ^n - constant ρ| ≤ B * θ^n := by
-  have h := Renewal.exponential_boundary
-    (fun n => J n) (fun n => E n) (fun n => M n) (fun n => V n)
-    (fun n => ordered n) (fun n => I n) ρ (50/87)
-    (by intro n; dsimp only; exact_mod_cast V_rec n)
-    (by intro n; dsimp only; exact_mod_cast renewal n)
-    J_sum E_summable I_sum M_summable hs.1 (root_bound hs) hs.2 (E_at_root hs)
-    (positive hs) (by dsimp only; exact_mod_cast pos_one)
-    (by dsimp only; exact_mod_cast zero_M) (fun _ => Nat.cast_nonneg _)
-  obtain ⟨c,θ,hc,hp,ht,hu,B,hb⟩ := h
-  have hm := Renewal.summable_mean (fun n => (M n : ℝ)) hs.1 (root_bound hs) M_summable
-  rw [Renewal.mean_eq _ (fun n => mul_nonneg (Nat.cast_nonneg _) (pow_nonneg hs.1.le n))
-    hs.2 hm] at hc
-  have e : c = constant ρ := hc
-  rw [e] at hp hb
-  exact ⟨hp,θ,B,ht,hu,hb⟩
+      ∀ n, |(ordered n : ℝ) * ρ^n - constant ρ| ≤ B * θ^n :=
+  by
+    obtain ⟨hp,θ,B,ht,hu,_,hb⟩ := model.estimate hs
+    exact ⟨hp,θ,B,ht,hu,hb⟩
 
 theorem main_result :
     ∃ ρ : ℝ, IsRoot ρ ∧ (∀ x, IsRoot x → x = ρ) ∧ 87/50 < ρ⁻¹ ∧
       0 < constant ρ ∧ ∃ θ B : ℝ, 0 < θ ∧ θ < 1 ∧ 0 ≤ B ∧
-        ∀ n, |(ordered n : ℝ) / (ρ⁻¹)^n - constant ρ| ≤ B * θ^n := by
-  obtain ⟨ρ,hs,hu⟩ := unique_positive_root
-  obtain ⟨hp,θ,B,ht,hv,h⟩ := estimate hs
-  refine ⟨ρ,hs,hu,growth_lower hs,hp,θ,B,ht,hv,?_,?_⟩
-  · simpa using (abs_nonneg _).trans (h 0)
-  · intro n
-    rw [inv_pow,div_inv_eq_mul]
-    exact h n
+        ∀ n, |(ordered n : ℝ) / (ρ⁻¹)^n - constant ρ| ≤ B * θ^n :=
+  model.main_result
 
 theorem dominant_pole {ρ : ℝ} (hs : IsRoot ρ) :
     ∃ R : ℝ, ρ < R ∧ ∃ H : ℂ → ℂ, AnalyticOnNhd ℂ H {z | ‖z‖ < R} ∧
@@ -222,12 +197,7 @@ theorem dominant_pole {ρ : ℝ} (hs : IsRoot ρ) :
         HasSum (fun n : ℕ => (ordered n : ℂ) * z^n)
           (H z + (constant ρ : ℂ) / (1 - z / ρ))) ∧
       (∃ hm : MeromorphicAt (fun z => H z + (constant ρ : ℂ) / (1 - z / ρ)) (ρ : ℂ),
-        hm.order = ((-1 : ℤ) : WithTop ℤ)) := by
-  obtain ⟨hc,θ,B,ht,hu,hb⟩ := estimate hs
-  obtain ⟨R,hr,H,ha,he⟩ := analytic_remainder (fun n => ordered n) hs.1 ht hu hb
-  have hρ : ‖(ρ : ℂ)‖ < R := by rwa [Complex.norm_real, Real.norm_eq_abs, abs_of_pos hs.1]
-  exact ⟨R,hr,H,ha,by simpa using he,
-    pole_order (Complex.ofReal_ne_zero.mpr hs.1.ne')
-      (Complex.ofReal_ne_zero.mpr hc.ne') (ha _ hρ)⟩
+        hm.order = ((-1 : ℤ) : WithTop ℤ)) :=
+  model.dominant_pole hs
 
 end Seaweed.TypeD

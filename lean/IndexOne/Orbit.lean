@@ -156,7 +156,7 @@ private theorem Reach.symm [Finite X] {P : X → X} {x y : X} (h : Reach P x y)
     rw [iterate_mul]
     exact hfix
 
-private theorem from_endpoint [Finite X] (ha : Involutive A) (hb : Involutive B)
+theorem from_endpoint [Finite X] (ha : Involutive A) (hb : Involutive B)
     (z : X) (hz : A z = z ∨ B z = z)
     (hc : ∀ f : X → Bool, (∀ x, f (A x) = f x) → (∀ x, f (B x) = f x) →
       ∀ x y, f x = f y) :

@@ -1,4 +1,4 @@
-import IndexOne.Pole
+import IndexOne.Boundary
 
 /-!
 Type C in last-joint normal form. See bcd/PROOF-B-C.md for the bijection and
@@ -94,8 +94,8 @@ theorem renewal (n : ℕ) :
   rw [Nat.card_sum, Nat.card_prod, Nat.card_sigma, Nat.card_eq_fintype_card (α := Bool),
       Fintype.card_bool]
   simp only [Nat.card_prod]
-  rw [← Fin.sum_univ_eq_sum_range] <;>
-    rfl
+  rw [← Fin.sum_univ_eq_sum_range]
+  rfl
 
 private theorem L_pos : 0 < L 1 := by
   let w : Word := [some true]
@@ -204,8 +204,8 @@ theorem code_bound (n : ℕ) :
 private theorem H_bound (n : ℕ) :
     (H n : ℝ) ≤ 6000 * q^n * ((n:ℝ)+1)^20 := by
   have witness (w : AtLength Terminal n) : ∃ c : Code n, decode n c = w.val := by
-    rw [← w.property.1]
-    exact w.property.2.2.2.2
+    rcases w with ⟨w, rfl, hw⟩
+    exact hw.2.2.2
   let f (w : AtLength Terminal n) := Classical.choose (witness w)
   have hf (w : AtLength Terminal n) : decode n (f w) = w.val :=
     Classical.choose_spec (witness w)
@@ -236,48 +236,21 @@ private theorem L_sum : Summable (fun n => (L n : ℝ) * (50/87 : ℝ)^n) := by
   have h : L n ≤ H n := count_mono (fun _ hw => hw.1) n
   exact mul_le_mul_of_nonneg_right (Nat.cast_le.mpr h) (by positivity)
 
-private theorem L_mass {ρ : ℝ} (hs : IsRoot ρ) : 0 < ∑' n, (L n : ℝ) * ρ^n := by
-  have hp := hs.1
-  have hl : Summable (fun n => (L n : ℝ) * ρ^n) :=
-    Summable.of_nonneg_of_le (fun _ => by positivity)
-      (fun n => mul_le_mul_of_nonneg_left (pow_le_pow_left₀ hp.le (root_bound hs).le n)
-        (Nat.cast_nonneg _)) L_sum
-  exact hl.tsum_pos (fun _ => by positivity) 1
-    (mul_pos (Nat.cast_pos.mpr L_pos) (pow_pos hp 1))
+def model : Boundary :=
+  ⟨ordered, H, L, renewal, H_sum, L_sum, ⟨1,L_pos⟩⟩
 
-def constant (ρ : ℝ) : ℝ :=
-  2 * (∑' n, (L n : ℝ) * ρ^n) * (∑' n, (E n : ℝ) * ρ^n) /
-    (∑' n : ℕ, (n : ℝ) * ((M n : ℝ) * ρ^n))
+def constant (ρ : ℝ) : ℝ := model.constant ρ
 
 theorem estimate {ρ : ℝ} (hs : IsRoot ρ) :
     0 < constant ρ ∧ ∃ θ B : ℝ, 0 < θ ∧ θ < 1 ∧ 0 ≤ B ∧
-      ∀ n : ℕ, |(ordered n : ℝ) * ρ^n - constant ρ| ≤ B * θ^n := by
-  obtain ⟨c, θ, hc, hp, ht, hu, B, hB⟩ := Renewal.exponential_boundary
-    (fun n => H n) (fun n => E n) (fun n => M n) (fun n => V n)
-    (fun n => ordered n) (fun n => L n) ρ (50/87)
-    (by intro n; dsimp only; exact_mod_cast V_rec n)
-    (by intro n; dsimp only; exact_mod_cast renewal n)
-    H_sum E_summable L_sum M_summable hs.1 (root_bound hs) hs.2 (E_at_root hs)
-    (L_mass hs) (by dsimp only; exact_mod_cast pos_one)
-    (by dsimp only; exact_mod_cast zero_M) (fun _ => Nat.cast_nonneg _)
-  have hm := Renewal.summable_mean (fun n => (M n : ℝ)) hs.1 (root_bound hs) M_summable
-  have he := Renewal.mean_eq _ (fun n => mul_nonneg (Nat.cast_nonneg _) (pow_nonneg hs.1.le n))
-    hs.2 hm
-  rw [he] at hc
-  have eq : c = constant ρ := hc
-  rw [eq] at hp hB
-  exact ⟨hp,θ,B,ht,hu,by simpa using (abs_nonneg _).trans (hB 0),hB⟩
+      ∀ n : ℕ, |(ordered n : ℝ) * ρ^n - constant ρ| ≤ B * θ^n :=
+  model.estimate hs
 
 theorem main_result :
     ∃ ρ : ℝ, IsRoot ρ ∧ (∀ x, IsRoot x → x = ρ) ∧ 87/50 < ρ⁻¹ ∧
       0 < constant ρ ∧ ∃ θ B : ℝ, 0 < θ ∧ θ < 1 ∧ 0 ≤ B ∧
-        ∀ n : ℕ, |(ordered n : ℝ) / (ρ⁻¹)^n - constant ρ| ≤ B * θ^n := by
-  obtain ⟨ρ, hs, hu⟩ := unique_positive_root
-  obtain ⟨hp,θ,B,ht,hv,hb,h⟩ := estimate hs
-  refine ⟨ρ,hs,hu,growth_lower hs,hp,θ,B,ht,hv,hb,?_⟩
-  intro n
-  rw [inv_pow, div_inv_eq_mul]
-  exact h n
+        ∀ n : ℕ, |(ordered n : ℝ) / (ρ⁻¹)^n - constant ρ| ≤ B * θ^n :=
+  model.main_result
 
 theorem dominant_pole {ρ : ℝ} (hs : IsRoot ρ) :
     ∃ R : ℝ, ρ < R ∧ ∃ h : ℂ → ℂ, AnalyticOnNhd ℂ h {z | ‖z‖ < R} ∧
@@ -285,12 +258,7 @@ theorem dominant_pole {ρ : ℝ} (hs : IsRoot ρ) :
         HasSum (fun n : ℕ => (ordered n : ℂ) * z^n)
           (h z + (constant ρ : ℂ) / (1 - z / ρ))) ∧
       (∃ hm : MeromorphicAt (fun z => h z + (constant ρ : ℂ) / (1 - z / ρ)) (ρ : ℂ),
-        hm.order = ((-1 : ℤ) : WithTop ℤ)) := by
-  obtain ⟨hc,θ,B,ht,hu,_,hb⟩ := estimate hs
-  obtain ⟨R,hr,h,ha,he⟩ := analytic_remainder (fun n => ordered n) hs.1 ht hu hb
-  have hρ : ‖(ρ : ℂ)‖ < R := by rwa [Complex.norm_real, Real.norm_eq_abs, abs_of_pos hs.1]
-  exact ⟨R,hr,h,ha,by simpa using he,
-    pole_order (Complex.ofReal_ne_zero.mpr hs.1.ne')
-      (Complex.ofReal_ne_zero.mpr hc.ne') (ha _ hρ)⟩
+        hm.order = ((-1 : ℤ) : WithTop ℤ)) :=
+  model.dominant_pole hs
 
 end Seaweed.TypeC

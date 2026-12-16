@@ -15,7 +15,7 @@ private theorem iter_val (w : Word) (i : Fin (w.length + 1)) (k : ℕ) :
     rw [ih]
     rfl
 
-private theorem word_orbit (w : Word) :
+theorem word_orbit (w : Word) :
     TransitiveWord w ↔
     ∀ i j : Fin (w.length + 1), ∃ k : ℕ, (flipAt w true ∘ flipAt w false)^[k] i = j := by
   constructor
@@ -26,7 +26,7 @@ private theorem word_orbit (w : Word) :
     obtain ⟨k, hk⟩ := h ⟨i, Nat.lt_succ_of_le hi⟩ ⟨j, Nat.lt_succ_of_le hj⟩
     exact ⟨k, (iter_val w _ k).symm.trans (congrArg Fin.val hk)⟩
 
-private theorem word_connected (w : Word) :
+theorem word_connected (w : Word) :
     Connected w ↔
     ∀ f : Fin (w.length + 1) → Bool,
        (∀ i, f (flipAt w true i) = f i) →
