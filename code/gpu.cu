@@ -16,7 +16,7 @@ W* init();
 W* extra();
 W* other();
 int done(W* p);
-void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const Stripe* stripes,int size,int direct,int row,int map);
+void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const Stripe* stripes,int size,int row);
 extern double seconds;
 }
 #ifndef GPU_HEADER
@@ -394,7 +394,7 @@ void upload(W* p,int nw,int nd){
   CK(cudaStreamSynchronize(stream));
 }
 static int check;
-void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const Stripe* stripes,int size,int direct,int row,int map){
+void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const Stripe* stripes,int size,int row){
   host=p;
   CK(cudaEventRecord(begin,stream));
   CK(cudaMemcpyAsync(raw,host,(nw+5*nd+4*nj)*4,cudaMemcpyHostToDevice,stream));
@@ -408,10 +408,10 @@ void submit(W* p,Layout shape,int n,int old,int nw,int nd,int nj,int cnt,const S
     unpack<<<nd,128,0,stream>>>(raw,v,pages,meta,nd);
   }
   auto list=(const Join*)(raw+nw+5*nd);
-  join<false><<<nj,128,0,stream>>>(list,pages,meta,state,pairs,row,(n+255)/256,raw+map);
+  join<false><<<nj,128,0,stream>>>(list,pages,meta,state,pairs,row,(n+255)/256,raw);
   int chunk=n>=4096?256:n>=2048?128:n>=768?64:32;
   prefix<<<size,96,0,stream>>>(state,(n+255)/256,chunk);
-  join<true><<<nj,128,0,stream>>>(list,pages,meta,state,pairs,row,(n+255)/256,raw+map);
+  join<true><<<nj,128,0,stream>>>(list,pages,meta,state,pairs,row,(n+255)/256,raw);
   for(int phase=0;phase<=1;phase++){
     int height=0;
     for(int j=0;j<cnt;j++){
@@ -453,7 +453,7 @@ int done(W* p){
   CK(cudaEventElapsedTime(&ms,begin,finish));seconds+=ms*.001;
   if(!p)return 0;
   if(p[check]==0xffffffffu||p[0]>CAP||p[1]>CAP/4)return -1;
-  if(p[0]>initial){
+  if(p[0]>W(initial)){
     CK(cudaMemcpyAsync(p+initial,out+initial,(p[0]-initial)*4,cudaMemcpyDeviceToHost,stream));
     CK(cudaStreamSynchronize(stream));
   }

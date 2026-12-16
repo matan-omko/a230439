@@ -1,6 +1,6 @@
 // Symmetric two-composition DP. Each size bound d has its own spaces B[d][o].
 // E[d,o][i] is the partner of basis vector i, encoded as first letter + suffix id.
-// D=E+transpose(E). Words may end early. Mismatched lengths never score.
+// D=E+transpose(E). Words may end early. The terminal rule determines the rank.
 #include<bits/stdc++.h>
 #include<sys/resource.h>
 #include<omp.h>
@@ -186,22 +186,40 @@ void prepare(Job& j){
     }
   }
 }
+// Only the boundary sees which compositions were put into row zero.
+struct Paths {
+  static constexpr int total=2;
+  static int grade(int head){return head%2;}
+  bool endpoint;
+  int parity;
+  void seed() const;
+  void score(int d) const;
+};
+struct Forests {
+  static constexpr int total=0;
+  static int grade(int){return 0;}
+  void seed() const;
+  void score(int d);
+  int even[M]={},odd[M]={},freeLast[M]={};
+};
+template<class Boundary>
 void gather(int d,Job jobs[][M],vector<Job*>& Q){
-  for(int q=1;q<=N-d;q++)for(int o=0;o<3;o++){
+  for(int q=1;q<=N-d;q++)for(int o=0;o<=Boundary::total;o++){
     auto& s=src[d+q][o];
     if(!s.n)continue;
     auto emit=[&](int t,Column& z,Column* cols){
-      if(t<q%2||!z.words)return;
+      t-=Boundary::grade(q);
+      if(t<0||!z.words)return;
       for(int y=q+1;y<=d+q;y++){
         auto& w=cols[y];if(!w.words)continue;
         int k=y-q,b=q%k,a=k-b;
-        auto& j=jobs[t-q%2][a];
-        if(j.refs.empty()){j.o=t-q%2;j.a=a;Q.push_back(&j);}
+        auto& j=jobs[t][a];
+        if(j.refs.empty()){j.o=t;j.a=a;Q.push_back(&j);}
         j.refs.push_back({&z,&w,b,q});
         j.estimate+=(z.words*w.words+s.n-1)/s.n;
       }
     };
-    emit(o,s.x[q],s.y);emit(2-o,s.y[q],s.x);
+    emit(o,s.x[q],s.y);emit(Boundary::total-o,s.y[q],s.x);
   }
   sort(Q.begin(),Q.end(),[](auto x,auto y){return x->estimate>y->estimate;});
 #ifdef GPU
@@ -212,7 +230,7 @@ void gather(int d,Job jobs[][M],vector<Job*>& Q){
   #pragma omp parallel for schedule(dynamic,1) if(Q.size()>5)
   for(int z=0;z<(int)Q.size();z++){
     auto& j=*Q[z];
-    int a=j.a,o=j.o,t=2-o-a%2,m=j.m=d-a;
+    int a=j.a,o=j.o,t=Boundary::total-o-Boundary::grade(a),m=j.m=d-a;
     assert(t>=0);
     j.dst=&B[m][t];
     int n=j.n=B[d][o].size();j.out.resize(n);j.rem.resize(n);
@@ -220,7 +238,7 @@ void gather(int d,Job jobs[][M],vector<Job*>& Q){
     int width=old+1;off[0]=old;
     for(int b=1;b<=m;b++){
       off[b]=width;
-      if(b%2<=t)width+=B[m-b][t-b%2].size();
+      if(Boundary::grade(b)<=t)width+=B[m-b][t-Boundary::grade(b)].size();
     }
     j.width=off[m+1]=width;
     if(U(max(n,old))+2>=safe)abort();
@@ -234,6 +252,11 @@ void gather(int d,Job jobs[][M],vector<Job*>& Q){
       assert(j.piv[col]==-1);j.piv[col]=h;
     }
     j.cpu=j.estimate<threshold;
+#ifdef GPU
+    // Device page keys have 16 bits each for source row and suffix id.
+    for(auto [u,v,k,q]:j.refs)
+      if(u->off.size()>65536 || (k && off[k+1]-off[k]>65536))j.cpu=true;
+#endif
     if(j.cpu)prepare(j);
   }
 }
@@ -253,7 +276,8 @@ inline __attribute__((always_inline)) void axpy(Vec* __restrict w,const Vec& f,P
      for(int t=0;t<A/4;t++)_mm256_store_si256(q+t,_mm256_add_epi64(_mm256_load_si256(q+t),_mm256_mul_epu32(m[t],v)));
    }
 }
-U run(const Batch& task){
+// Keep the vector loops aligned independently of the boundary instantiations.
+__attribute__((aligned(64))) U run(const Batch& task){
   auto& j=*task.j;int lo=task.lo,hi=task.hi,old=j.old,width=j.width;
   const int blocks=(hi-lo+A-1)/A;
   static thread_local vector<Vec> buf;
@@ -325,7 +349,7 @@ U run(const Batch& task){
   return elim;
 }
 // Only residuals with zeros in all old pivot coordinates reach this
-// step. Each (a,o) job owns one distinct destination, B[d-a,2-o-a%2].
+// step. Each (a,o) job owns one distinct destination, B[d-a,total-o-grade(a)].
 #ifdef GPU
 // Compress the surviving support of a job after eliminating the old pivots.
 // Any fresh row is a linear combination of these inputs. Columns outside
@@ -486,14 +510,13 @@ void complete(int d,Job& j){
     }
 #endif
     finish(d,j);
-    auto& lim=limits;
     vector<Stripe>().swap(j.stripes);
     auto& idx=src[d][j.o].y[j.a].off;
     idx.resize(j.n);j.slabs.resize(j.a+1);
     size_t cnt[M]={};
     if(j.packed.empty())j.packed.resize(j.n);
     for(int i=0;i<j.n;i++){
-      int life=min(lim[j.o][i],j.a);
+      int life=min(limits[j.o][i],j.a);
       if(!life)continue;
       int last=-1;
       size_t add=j.out[i].size()+j.packed[i].words;
@@ -502,7 +525,7 @@ void complete(int d,Job& j){
     }
     for(int h=1;h<=j.a;h++)j.slabs[h].reserve(cnt[h]);
     for(int i=0;i<j.n;i++){
-      int life=min(lim[j.o][i],j.a);
+      int life=min(limits[j.o][i],j.a);
       if(!life)continue;
       auto& v=j.slabs[life];
       auto pos=v.size();
@@ -563,8 +586,6 @@ using Jobs=vector<Job*>;
 struct Pending{Jobs jobs;int lo,hi,n,old;};
 Pending last;
 U resubmits=0;
-// Validation: TEST_RESIDUAL_LIMIT forces the oversized-output retry path.
-const W testLimit=getenv("TEST_RESIDUAL_LIMIT")?strtoul(getenv("TEST_RESIDUAL_LIMIT"),nullptr,10):0;
 U collect(bool* divide=nullptr){
  if(last.jobs.empty())return 0;
  auto [jobs,lo,hi,n,old]=move(last);
@@ -572,7 +593,7 @@ U collect(bool* divide=nullptr){
  double t=omp_get_wtime();
  int size=gpu::done(spare);
  double t1=omp_get_wtime();device+=t1-t;
- if(size<0 || (divide && testLimit && spare[1]>testLimit)){
+ if(size<0){
    if(divide){
      *divide=true;
      cerr<<"retry output n="<<n<<" old="<<old<<" residuals="<<spare[1]<<" words="<<spare[0]<<"\n";
@@ -739,9 +760,9 @@ void send(const Jobs& jobs,int start,int end,U& el,bool retry=false){
    auto& j=*ptr;
    auto& h=shape.info[cnt++];
    h.first=list.size();h.old=j.old;h.start=offset;h.letter=j.a;
-   for(int k=0;k<j.old;k+=L)list.push_back({offset+k,min(L,j.old-k),0});
+   for(int k=0;k<j.old;k+=L)list.push_back({offset+k,min(L,j.old-k),0,0,0});
    h.direct=list.size();
-   for(auto& v:j.stripes)list.push_back({v.lo,v.hi-v.lo,0});
+   for(auto& v:j.stripes)list.push_back({v.lo,v.hi-v.lo,0,0,0});
    h.end=list.size();
    if(list.size()>gpu::MAXS)throw Spill();
    for(int k=0;k<=j.m;k++)host[map+k]=j.first[k]+h.direct;
@@ -772,7 +793,7 @@ void send(const Jobs& jobs,int start,int end,U& el,bool retry=false){
  packing+=omp_get_wtime()-t;
  el+=collect();
  double t1=omp_get_wtime();
- gpu::submit(host,shape,n,old,nw,nd,nj,cnt,list.data(),list.size(),0,start,0);
+ gpu::submit(host,shape,n,old,nw,nd,nj,cnt,list.data(),list.size(),start);
  if(!spare)spare=tasks.take();
  swap(host,spare);
  last={jobs,L*start,min(top.n,L*end),n,old};
@@ -792,9 +813,7 @@ U solve(const Jobs& jobs,int i,int end){
    // Check it before staging another input, while its cache and both
    // pinned buffers are still current. A failed result commits no rows,
    // loans or counters. Only the last successful slice releases the job.
-   // Through 180 no output spilled. Above that, large single jobs
-   // on *either* parity need this check, even with fewer old pivots.
-   if((N>180 || testLimit) && jobs.size()==1 && end>i+1){
+   if(jobs.size()==1 && end>i+1 && U(j.n)*j.width>gpu::CAP/4){
       bool divide=false;
       e+=collect(&divide);
       if(divide){
@@ -845,17 +864,23 @@ void report(){
  cerr<<"gpu jobs "<<submits<<" pack "<<packing<<" device "<<device<<" event "<<gpu::seconds<<" read "<<readback<<" words "<<io<<" expanded "<<load<<" hits "<<hits<<" joins "<<ops<<" fallback "<<fallback<<" splits "<<splits<<" flush "<<flushed<<" retry "<<retries<<" resubmits "<<resubmits<<" maxNew "<<maxNew<<" maxLive "<<maxLines<<"\n";
 }
 }
+
+#endif
 double tprep=0,tfinish=0,trun=0;
 U sumold=0;
+template<class Boundary>
 void update(int d){
   double t0=omp_get_wtime();
-  Job jobs[3][M];
-  vector<Job*> Q; gather(d,jobs,Q);
-  for(int o=0;o<3;o++){
+  Job jobs[Boundary::total+1][M];
+  vector<Job*> Q; gather<Boundary>(d,jobs,Q);
+  for(int o=0;o<=Boundary::total;o++){
     auto& srcrow=src[d][o];
     srcrow.n=B[d][o].size();
     limits[o]=Source::limits(B[d][o].R,srcrow.n);
+    // A pure empty row still needs its partner for forest scoring before activation.
+    if constexpr(Boundary::total==0)for(auto& life:limits[o])life=max(life,1);
   }
+#ifdef GPU
   tasks.d=d;tasks.stop=false;
   for(auto j:Q){
      if(j->cpu)tasks.jobs.push_back(j);
@@ -876,26 +901,8 @@ void update(int d){
     }else tasks.worker();
   }
   trun+=t2-t1;tfinish+=omp_get_wtime()-t2;
-  for(auto j:Q){
-    work+=j->work;elim+=j->elim;el+=j->oldwork;
-    for(auto& p:j->pages)scan+=p.ops.size();
-  }
-  sumold+=el;elim+=el;
-  for(auto j:Q)for(int h=1;h<=j->a;h++)if(!j->slabs[h].empty())
-      src[d][j->o].y[h].slabs.push_back(move(j->slabs[h]));
-}
+  for(auto j:Q)el+=j->oldwork;
 #else
-double tprep=0,tfinish=0,trun=0;
-U sumold=0;
-void update(int d){
-  double t0=omp_get_wtime();
-  Job jobs[3][M];
-  vector<Job*> Q; gather(d,jobs,Q);
-  for(int o=0;o<3;o++){
-    auto& srcrow=src[d][o];
-    srcrow.n=B[d][o].size();
-    limits[o]=Source::limits(B[d][o].R,srcrow.n);
-  }
   vector<Batch> tasks;
   for(auto j:Q)for(int i=0;i<j->n;i+=TILE){
     auto &pg=j->pages[i/L];
@@ -910,6 +917,7 @@ void update(int d){
   #pragma omp parallel for schedule(dynamic,1) if(Q.size()>8)
   for(int k=0;k<(int)Q.size();k++)complete(d,*Q[k]);
   tfinish+=omp_get_wtime()-t2;
+#endif
   for(auto j:Q){
     work+=j->work;elim+=j->elim;
     for(auto& p:j->pages)scan+=p.ops.size();
@@ -918,10 +926,10 @@ void update(int d){
   for(auto j:Q)for(int h=1;h<=j->a;h++)if(!j->slabs[h].empty())
       src[d][j->o].y[h].slabs.push_back(move(j->slabs[h]));
 }
-#endif
+template<class Boundary>
 void activate(int d){
-  #pragma omp parallel for schedule(dynamic,1) if(d>12)
-  for(int o=0;o<3;o++){
+  #pragma omp parallel for schedule(dynamic,1) if(d>12 && Boundary::total>0)
+  for(int o=0;o<=Boundary::total;o++){
     auto& s=src[d][o];
     if(d==N){
       s.n=E[d][o].size();
@@ -966,21 +974,7 @@ void report(int n){
   rusage u;getrusage(RUSAGE_SELF,&u);
   cerr<<"N="<<n<<" B="<<best<<" ("<<bt<<","<<bo<<") rows="<<count<<" terms="<<work<<" elim="<<elim<<" blocks="<<scan<<" time="<<omp_get_wtime()-epoch<<" KiB="<<u.ru_maxrss<<"\n";
 }
-int main(int argc,char**argv){
-  epoch=omp_get_wtime();
-  cerr<<"CPU count "<<omp_get_num_procs()<<endl;
-  if(argc<2||(N=atoi(argv[1]))<1||N>200){
-    cerr<<"Usage: solver N [verbose|endpoint], 1 <= N <= 200\n";return 1;
-  }
-  // endpoint: count gap words from row A to a cut instead (renewal tables).
-  const bool endpoint=argc>2&&string(argv[2])=="endpoint", verbose=argc>2&&!endpoint;
-  const char* filter=getenv("PARITY");
-  int parity=-1;
-  if(filter){
-    if(string(filter)!="0" && string(filter)!="1")return 2;
-    parity=atoi(filter);
-  }
-  cerr<<"prime "<<P<<" parity "<<parity<<" threads "<<omp_get_max_threads()<<"\n";
+void Paths::seed() const{
   if(endpoint){
     // Unrestricted words starting in A and ending in a cut. E + transpose
     // doubles the count. With U = even*, V = even* (1), the seeds are
@@ -1010,27 +1004,126 @@ int main(int argc,char**argv){
       E[N][a].push_back(move(y));
     }
   }
+}
+void Paths::score(int d) const{
+  // Equal heads are dead except for the exact pair ((1),(1)).
+  // Every reduction subtracted the same amount from the two sums.
+  int ans=0;
+  auto& idx=src[d][1].y[1].off;
+  auto slice=[](const Row& r){return Slice{r.data(),int(r.size())};};
+  int n=d==N?E[d][1].size():idx.size();
+  for(int i=0;i<n;i++){
+    auto y=d==N?slice(E[d][1][i]):idx[i];
+    if(y.words)ans=add(ans,mul(one(d,slice(B[d][1].R[i])),one(d,y)));
+  }
+  cout<<N-d+1<<" "<<(endpoint?ans:add(ans,ans))<<"\n";
+}
+
+void Forests::seed() const{
+  // Row zero includes the empty word. Half weight cancels the transpose.
+  for(int d=0;d<=N;d++){
+    V all;
+    for(int h=0;h<=d;h++)all.push_back({h<<sh,1});
+    B[d][0].insert(move(all));
+  }
+  V half;
+  for(int h=0;h<=N;h++)half.push_back({h<<sh,(P+1)/2});
+  pack(E[N][0].emplace_back(),half);
+}
+
+int emptyWeight(const Row& row){
+  return !row.empty() && !(row[0]>>sh) ? val(row[1]) : 0;
+}
+
+// Coefficients by weight of 1* and 1*(2|3). Suffix ids are immutable until activation.
+struct Tail {int ones=0,freeLast=0;};
+using Tails=vector<Tail>;
+vector<Tails> saved[M];
+void accumulateTails(Tails& out,int d,Slice slice,int scale){
+  for(Ptr p=slice.p;p<slice.p+slice.words;p=nextp(p)){
+    int head=*p>>sh;
+    if(head>3)break;
+    if(!head){
+      out[0].ones=add(out[0].ones,mul(scale,val(p[1])));
+      continue;
+    }
+    for(int j=1;j<=len(*p);j++){
+      int i=(base(*p)&mask)+id(p[j]),c=mul(scale,val(p[j]));
+      const auto& row=B[d-head][0].R[i];
+      if(head>1){
+        out[head].freeLast=add(out[head].freeLast,mul(c,emptyWeight(row)));
+        continue;
+      }
+      auto& cache=saved[d-1];
+      if(int(cache.size())<=i)cache.resize(i+1);
+      auto& suffix=cache[i];
+      if(suffix.empty()){
+        suffix.resize(d);
+        accumulateTails(suffix,d-1,{row.data(),int(row.size())},1);
+      }
+      for(int k=0;k<d;k++){
+        auto& v=out[k+1];
+        v.ones=add(v.ones,mul(c,suffix[k].ones));
+        v.freeLast=add(v.freeLast,mul(c,suffix[k].freeLast));
+      }
+    }
+  }
+}
+void Forests::score(int d){
+  vector<Tails>().swap(saved[d]);
+  Tails tails(d+1);
+  if(d==N){
+    // Either factor can be empty at the symmetric seed.
+    const auto& row=B[d][0].R[0];
+    accumulateTails(tails,d,{row.data(),int(row.size())},1);
+  }else{
+    // Every unequal step leaves a positive second head, so only X can be empty.
+    for(int head=1;head<=min(3,d);head++){
+      const auto& column=src[d][0].y[head].off;
+      for(size_t i=0;i<column.size();i++)if(column[i].words){
+        int c=emptyWeight(B[d][0].R[i]);
+        if(c)accumulateTails(tails,d,column[i],c);
+      }
+    }
+  }
+  for(int k=1;k<=d;k++){
+    int r=N-d+k;
+    int& count=(k%2?odd:even)[r];
+    // Each orientation occurs once in the symmetric tensor.
+    count=add(count,mul(2,tails[k].ones));
+    if(k>=3 && k%2)freeLast[r]=add(freeLast[r],mul(2,tails[k].freeLast));
+  }
+  // Later layers have minimum rank strictly greater than r.
+  int r=N-d+1;
+  cout<<r<<" "<<even[r]<<" "<<odd[r]<<" "<<freeLast[r]<<"\n";
+}
+
+template<class Boundary>
+void solve(Boundary boundary){
+  boundary.seed();
 #ifdef GPU
   offload::init();
 #endif
   for(int d=N;d>=1;--d){
-    if(d<N)update(d);
-    // Equal heads are dead except for the exact pair ((1),(1)).
-    // Every reduction subtracted the same amount from the two sums.
-    int ans=0;
-    auto& idx=src[d][1].y[1].off;
-    auto slice=[](const Row& r){return Slice{r.data(),int(r.size())};};
-    int n=d==N?E[d][1].size():idx.size();
-    for(int i=0;i<n;i++){
-      auto y=d==N?slice(E[d][1][i]):idx[i];
-      if(y.words)ans=add(ans,mul(one(d,slice(B[d][1].R[i])),one(d,y)));
-    }
-    cout<<N-d+1<<" "<<(endpoint?ans:add(ans,ans))<<"\n";
-    activate(d); if(verbose)cerr<<"d="<<d<<" ",report(N);
+    if(d<N)update<Boundary>(d);
+    boundary.score(d);
+    activate<Boundary>(d);
   }
 #ifdef GPU
   offload::report();
 #endif
   cerr<<"prep "<<tprep<<" run "<<trun<<" finish "<<tfinish<<" old "<<sumold<<" new "<<elim-sumold<<"\n";
   report(N);
+}
+int main(int argc,char**argv){
+  epoch=omp_get_wtime();
+  string mode=argc==3?argv[2]:"";
+  if(argc<2 || argc>3 || (N=atoi(argv[1]))<1 || N>200 ||
+     (!mode.empty() && mode!="endpoint" && mode!="forest")){
+    cerr<<"Usage: solver N [endpoint|forest], 1 <= N <= 200\n";return 1;
+  }
+  const char* filter=getenv("PARITY");
+  if(filter && (!mode.empty() || (string(filter)!="0" && string(filter)!="1")))return 2;
+  if(mode=="forest")solve(Forests{});
+  else solve(Paths{mode=="endpoint",filter?atoi(filter):-1});
 }
