@@ -14,6 +14,8 @@ $$\left|N_X(r)/\lambda^r-C_X\right|\le B\theta^r,\qquad C_X=\frac{2L_X(\rho)E(\r
 
 with a simple dominant pole and no other singularity on a common larger disk. Hence $N_X(r)/N_Y(r)\to L_X(\rho)/L_Y(\rho)$, and $N_B=N_C$ term by term. Lean proves all of this from the matrix Lie algebras, with $\lambda>1.74$; a separate certified computation gives $1.748648520<\lambda<1.7486485248$.
 
+**Prior work.** The index formula is due to Tauvel–Yu and Joseph; only its formal proof is new here. Panyushev–Yakimova introduced the type C and D meander graphs and showed that the B and C indices agree. The type A growth rate $\lambda\approx1.748648$ was conjectured by Elashvili and Jibladze and appears in a 2023 talk by Jibladze on joint work with Elashvili and Zagier. New here are a proof of the asymptotics, their extension to types B, C and D, the exact counts and the Lean formalization. References are in the paper.
+
 ## Contents
 
 | Path | What |
@@ -32,7 +34,7 @@ python3 code/a230439.py --type D 40                                             
 python3 code/a230439.py --test                                                     # all types through rank 32
 ```
 
-Type A values for $n\le100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt); the rest come from `code/`. The values are not inputs to the proof.
+Type A values for $n\le100$ match the [OEIS b-file](https://oeis.org/A230439/b230439.txt), and for $n\le111$ the table in Jibladze's [MathOverflow question](https://mathoverflow.net/q/146802); the rest come from `code/`. The values are not inputs to the proof.
 
 ## Credits and license
 

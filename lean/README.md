@@ -35,6 +35,8 @@ an omitted simple root (a cut in type A, where the size is $r+1$).
 | Type A at vertex index $n$ | `main_result`, `dominant_pole`, `TypeA.prefactor_eq` | `Asymptotics`, `Pole`, `Unified` |
 | End-to-end statements | `A230439.count`, `A230439.BCD.count` | `EndToEnd.lean`, `EndToEndBCD.lean` |
 
+$U$ and $V$ are the explicit arc and tail spans of the paper's section 02; their identification with
+Kostant cascade spans is the standard computation recalled there and is not formalized.
 The proof is sketched in the paper (`../paper/proof.typ`, sections 03–08).
 
 ## numerics/

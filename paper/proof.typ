@@ -56,7 +56,7 @@
 
 A Lie algebra $q$ is *Frobenius* if some functional $f in q^*$ makes the form $B_f (x,y) = f([x,y])$ nondegenerate. More generally its *index* is $ind q = min_(f in q^*) dim ker B_f$. Fix a split simple Lie algebra $g$ of rank $r$ with Cartan subalgebra $frak(h)$ and simple roots $Pi$. Every ordered pair $S,T subset.eq Pi$ gives the *standard seaweed* $q(S,T) = p_S inter p_T^-$, the intersection of the standard upper parabolic of $S$ with the standard lower parabolic of $T$. Let
 $ N_X (r) = \#{(S,T) : q(S,T) "is Frobenius"} $
-for $g$ of type $X_r$, $X in {A,B,C,D}$. In type A these are the block-triangular intersections in $frak(s l)_(r+1)$, and $N_A (r) = F(r+1)$ is #link("https://oeis.org/A230439")[OEIS A230439]: the number of ordered pairs of compositions of $n=r+1$ for which the product of the two block reversals is a single cycle. The first values are
+for $g$ of type $X_r$, $X in {A,B,C,D}$. In type A these are the block-triangular intersections in $frak(s l)_(r+1)$, and $N_A (r) = F(r+1)$ is #link("https://oeis.org/A230439")[OEIS A230439] ("contractible tight meanders of width $n$"), equivalently the number of ordered pairs of compositions of $n=r+1$ for which the product of the two block reversals is a single cycle. The first values are
 $ F(1), F(2), dots = 1, 2, 6, 14, 34, 68, 150, 296, 586, 1140, dots $
 We use $N_A (0) = 1$, $N_B (0) = N_C (0) = 0$, $N_D (0) = N_D (1) = 0$, and $D_2 = A_1 times A_1$.
 
@@ -75,7 +75,9 @@ Everything in the theorem except the eight-decimal interval for $lambda$ is prov
 
 == Background
 
-Seaweed (biparabolic) subalgebras were introduced by Dergachev and Kirillov, who computed the index in type A by a meander graph [DK]. Panyushev gave an inductive reduction of the index [Pa]. The general index formula in terms of Kostant cascades was conjectured by Tauvel and Yu [TY] and proved by Joseph [Jo]. Panyushev and Yakimova described the meander graphs in types C and D, and showed that types B and C have equal indices on corresponding pairs [PY1, PY2]; see also [CHM, DY]. Our contribution is the common renewal structure, its asymptotic consequences for all four families, exact counts, and a complete formal proof from the matrix definitions. We make no priority claim for the index formula or the meander criteria. A 2016 record lists a talk by Elashvili on the asymptotics of type C counts [El], and the type A growth rate was anticipated numerically [Ji]; we know of no earlier proof of these asymptotics.
+Seaweed (biparabolic) subalgebras of $frak(g l)_n$ were introduced by Dergachev and Kirillov, who computed their index by a meander graph [DK]. Panyushev defined them in any reductive Lie algebra and gave an inductive reduction of the index [Pa]. The general index formula in terms of Kostant cascades was conjectured by Tauvel and Yu [TY] and proved by Joseph [Jo]. Panyushev and Yakimova introduced meander graphs in types C and D, showed that types B and C have equal indices on corresponding pairs, and counted the Frobenius seaweeds of $frak(s p)_(2r)$ for $r <= 7$ [PY1, PY2]. Coll, Hyatt and Magnant give another meander model in type C [CHM], and Duflo and Yu count Frobenius seaweeds of $frak(s l)_n$ with a fixed number of parts [DY]. We make no priority claim for the index formula, the meander criteria or the equality of the B and C indices; for the index formula only the formal proof is new.
+
+The asymptotics in type A have been studied before. Jibladze asked for them when he introduced the sequence [MO]. Elashvili, in joint work with Jibladze, announced a conjecture on their growth in 2014 [El]; their manuscript [EJ] is unpublished and we have not seen it. A 2023 talk by Jibladze on joint work with Elashvili and Zagier gives the base $1.748648 dots$ [Ji]. The type A growth rate is therefore their conjecture. What we add is a proof, the simple pole with an exponentially small error, the extension to types B, C and D with their prefactor ratios, exact counts, and a formal proof from the matrix definitions. We know of no published proof of these asymptotics, but we cannot exclude that [EJ] or later unpublished work contains one.
 
 #v(14pt)
 #section[02   /   DEFINITIONS][Matrix models and the index]
@@ -130,7 +132,7 @@ where $frak(a)$ is the doubled Cartan: the root parts of $q$ and $g q$ are compl
 
 *6. Fields.* The proof runs over $RR$. The structure constants in the matrix bases are rational, and a generic-rank argument moves the index to $QQ$ and then to every field of characteristic zero.
 
-#small[In Lean the type A proof works with literal matrix units and block reversals (`LineUpper`, `LineLower`), and the B, C, D proof with the antidiagonal forms and coordinate flags (`BCDUpper`, `BCDLower`). The final statements are `Standard.matrix_index` and `Standard.rank_formula`; the latter identifies the index with $dim q$ minus the maximal rank of $(f([b_i, b_j]))_(i j)$ in any basis.]
+#small[In Lean the type A proof works with literal matrix units and block reversals (`LineUpper`, `LineLower`), and the B, C, D proof with the antidiagonal forms and coordinate flags (`BCDUpper`, `BCDLower`). The final statements are `Standard.matrix_index` and `Standard.rank_formula`. They use the explicit spans listed in Section 02; that these are the spans of the Kostant cascades is the classical computation recalled there, not a Lean theorem. `Standard.rank_formula` identifies the index with $dim q$ minus the maximal rank of $(f([b_i, b_j]))_(i j)$ in any basis.]
 
 #v(14pt)
 #section[04   /   COMBINATORIAL MODELS][Paths, pinned forests and the fork]
@@ -158,7 +160,7 @@ By the remark in Section 02 the criterion, and therefore the index of every pair
 
 The omitted roots among $alpha_1, dots, alpha_(r-2)$ are block endpoints. If neither fork root $alpha_(r-1) = e_(r-1) - e_r$, $alpha_r = e_(r-1) + e_r$ is selected, the row ends with blocks at $r-1$ and $r$; if exactly one is selected it ends at $r$, and selecting only $alpha_r$ flips the sign of $e_r$, turning the arc at $r$ into a sum. These are full rows; a full composition ending in a part of size at least two arises twice. If both fork roots are selected the row is short with tail $D_t$, $t = r - m >= 2$, pinning the first $2 floor(t\/2)$ tail vertices; for odd $t$ the vertex $r$ is free.
 
-Two short rows share the pin $r-1$. With one short row the criterion is that of B/C with the pins above: sign changes along a path turn sums into differences. With two full rows there are no pins and the graph must be a single cycle whose signs are inconsistent, which forces all parts even and opposite fork choices. Halving all parts turns such a cycle into a type A path on $r\/2$ vertices, so these *crossings* number
+Two short rows share the pin $r-1$. With one short row the criterion is that of B/C with the pins above: sign changes along a path turn sums into differences. With two full rows there are no pins and the graph must be a single cycle whose signs are inconsistent, which forces all parts even and opposite fork choices. Halving all parts turns such a cycle into a type A path on $r\/2$ vertices (compare [PY2, Proposition 5.2]), so these *crossings* number
 $ X(r) = [2 | r, r > 0] dot 2 F(r\/2), quad sum_r X(r) z^r = 2 z^2 N_A (z^2). $
 
 #v(14pt)
@@ -168,7 +170,7 @@ Encode a pair by a ternary word over ${0, A, B}$: the letter at position $i$ rec
 
 == Splitting at a joint
 
-Suppose letters $j-1, j$ are $B, A$. Restrict to the vertices $1, dots, j$ and $j, dots$. In the left piece the last lower block becomes a singleton, in the right piece the first upper block does. Every edge is kept exactly once, and the pieces share only vertex $j$, which has degree at most one in each. Since $j - 1 <= m$, no pin lies left of $j$ (in type A the whole graph is one path), so every vertex of the left piece must reach $j$: the left piece is a single type A path, and the right piece satisfies the same criterion as the whole. Conversely any such path and terminal piece glue back. Splitting at the *last* eligible joint is unique and leaves a joint-free terminal piece.
+Suppose letters $j-1, j$ are $B, A$. Restrict to the vertices $1, dots, j$ and $j, dots$. In the left piece the last lower block becomes a singleton, in the right piece the first upper block does. Every edge is kept exactly once, and the pieces share only vertex $j$, which has degree at most one in each. Since $j - 1 <= m$, no pin lies left of $j$ (in type A the whole graph is one path), so every vertex of the left piece must reach $j$: the left piece is a single type A path, and the right piece satisfies the same criterion as the whole. Conversely any such path and terminal piece glue back. Splitting at the *last* eligible joint is unique and leaves a joint-free terminal piece. In type A this local gluing step also follows from the replacement rule of Archer, Geary and Laudone [AGL, Theorem 2.4]; the new part is the choice of the first or last joint, which yields the renewal equation below.
 
 == The series
 
@@ -239,14 +241,14 @@ The theorem needs only $lambda > 1.74$. A separate computation (`lean/numerics/F
 #callout[
   $ 1.748648520 < lambda < 1.7486485248. $
 ]
-The exact values give numerical estimates of the prefactors, not certified: $C_A approx 14.27865$, so $c = rho C_A approx 8.16553$ for $F(n) tilde.op c lambda^n$, from $n$ near 200. In B, C and D the values to rank 80 still converge visibly, roughly like $0.88^r$; extrapolation gives $C_B = C_C approx 48.39$ and $C_D approx 61.15$, so $N_B \/ N_A -> L(rho)\/E(rho) approx 3.39$ and $N_D \/ N_A approx 4.28$.
+The exact values give numerical estimates of the prefactors, not certified: $C_A approx 14.27865$, so $c = rho C_A approx 8.16553$ for $F(n) tilde.op c lambda^n$, from $n$ near 200. In B, C and D the values to rank 80 still converge visibly, roughly like $0.88^r$; extrapolation gives $C_B = C_C approx 48.38$ and $C_D approx 61.14$, uncertain in the last digit, so $N_B \/ N_A -> L(rho)\/E(rho) approx 3.39$ and $N_D \/ N_A approx 4.28$.
 
 #v(14pt)
 #section[07   /   EXACT VALUES][Computation and validation]
 
 == Algorithm
 
-The counts are computed by Panyushev's reduction on pairs of residual compositions. For unequal head parts $q < y$, put $d = y - q$ and $b = q mod d$; drop $q$ and replace $y$ by the two parts $d - b$ and $b$, omitting zeros. This preserves the index and, in B, C, D, the tail. Equal heads split off a summand of positive index (in B, C, D they isolate a pin-free prefix). A type A pair is Frobenius when it reduces to $((1),(1))$; a forest when it reaches an empty short row opposite $1^k$, or in D with $r$ free opposite $1^* (2 | 3)$.
+The counts are computed by Panyushev's reduction [Pa] on pairs of residual compositions. For unequal head parts $q < y$, put $d = y - q$ and $b = q mod d$; drop $q$ and replace $y$ by the two parts $d - b$ and $b$, omitting zeros. This preserves the index and, in B, C, D, the tail. Equal heads split off a summand of positive index (in B, C, D they isolate a pin-free prefix). A type A pair is Frobenius when it reduces to $((1),(1))$; a forest when it reaches an empty short row opposite $1^k$, or in D with $r$ free opposite $1^* (2 | 3)$.
 
 A dynamic program processes all residual pairs by remaining budget. At each budget and grade it keeps an incremental echelon basis of suffix distributions modulo a 24-bit prime, so pairs with equal continuations are merged. One set of forest passes, split by deficit parity $K_e, K_o$ and the free-last channel $H$, serves B, C and D:
 $ N_B = N_C = K_e + K_o, quad N_D (r) = 2 K_e (r) - K_o (r-1) + 2 H(r) + X(r). $
@@ -258,7 +260,7 @@ Residues are combined by the Chinese remainder theorem. The number of primes is 
 
 == Validation
 
-- Type A agrees with the OEIS b-file for $n <= 100$; the values for $101 <= n <= 200$ come from this computation.
+- Type A agrees with the OEIS b-file for $n <= 100$ and with the 111 terms in [MO]; the values for $112 <= n <= 200$ come only from this computation.
 - All 89,478,477 ordered pairs through rank 12 in all four types were classified by three independent programs: cascade ranks from the root systems, the graph criteria, and the joint decomposition with the terminal codes. All agreed, and the 48 counts match the data.
 - A separate computation from matrix brackets (symbolic Pfaffians) agrees on all 349,516 pairs of positive rank through 8.
 - $N_B (r) = N_C (r)$ is twice Table 1 of [PY1] for $r <= 7$.
@@ -298,7 +300,7 @@ The project uses Lean 4.19.0 and Mathlib v4.19.0. Every theorem below depends on
   #table(columns: (36%, 64%), inset: (x: 6pt, y: 5pt), stroke: (x: none, y: 0.4pt + rule),
     align: (left, left),
     [*Claim*], [*Lean theorem*],
-    [Index formula, all four families, every field of characteristic zero], [`Standard.matrix_index`, `Standard.rank_formula`],
+    [Index formula with the spans of Section 02, all four families, every field of characteristic zero], [`Standard.matrix_index`, `Standard.rank_formula`],
     [Matrix model of B, C, D], [`Standard.standard_flags`],
     [Type A: Frobenius iff one orbit of $sigma_a sigma_b$], [`Standard.Line.parabolic_orbit`],
     [Frobenius iff the combinatorial test], [`Standard.matrix_frobenius`],
@@ -319,9 +321,9 @@ The project uses Lean 4.19.0 and Mathlib v4.19.0. Every theorem below depends on
 
 == Formal and informal parts
 
-*Formal:* the index formula from the matrix definitions; the meander, forest and fork criteria; the identification of each count with its model; the renewal and comparison identities; existence and uniqueness of $rho$ with $lambda > 1.74$; the uniform exponential estimate, the simple dominant pole on a common disk and the ratio limits.
+*Formal:* the index formula from the matrix definitions, with the explicit spans of Section 02; the meander, forest and fork criteria; the identification of each count with its model; the renewal and comparison identities; existence and uniqueness of $rho$ with $lambda > 1.74$; the uniform exponential estimate, the simple dominant pole on a common disk and the ratio limits.
 
-*Outside Lean:* the interval $1.748648520 < lambda < 1.7486485248$ (a certified integer computation), the exact values beyond what Lean evaluates (the program of Section 07 with its CRT and interval certificates, cross-checked as described), and the numerical prefactors, which are estimates.
+*Outside Lean:* the identification of those spans with Kostant cascades (a standard computation), the interval $1.748648520 < lambda < 1.7486485248$ (a certified integer computation), the exact values beyond what Lean evaluates (the program of Section 07 with its CRT and interval certificates, cross-checked as described), and the numerical prefactors, which are estimates.
 
 #v(14pt)
 #section[09   /   OPEN PROBLEMS][What remains]
@@ -336,19 +338,22 @@ The project uses Lean 4.19.0 and Mathlib v4.19.0. Every theorem below depends on
 
 #set par(justify: false)
 #set text(size: 10.5pt)
-- [CHM] V. Coll, M. Hyatt, C. Magnant, Symplectic meanders, arXiv:1602.01146.
-- [DK] V. Dergachev, A. Kirillov, Index of Lie algebras of seaweed type, _J. Lie Theory_ 10 (2000), 331–343.
-- [DY] M. Duflo, R. W. T. Yu, On compositions associated to Frobenius parabolic and seaweed subalgebras of $frak(s l)_n$, _J. Lie Theory_ 25 (2015), arXiv:1409.7554.
-- [El] A. Elashvili, Asymptotic behavior of lieandric numbers of type C, talk listed in the 2016 travel-grant report of the Shota Rustaveli National Science Foundation, item 71.
+- [AGL] K. Archer, A. Geary, R. P. Laudone, Seaweed algebras with restricted part sizes, arXiv:2512.05890 (v3, 2026).
+- [CHM] V. E. Coll, M. Hyatt, C. Magnant, Symplectic meanders, _Comm. Algebra_ 45 (2017), no. 11, 4717–4729, doi:10.1080/00927872.2016.1278012.
+- [DK] V. Dergachev, A. Kirillov, Index of Lie algebras of seaweed type, _J. Lie Theory_ 10 (2000), no. 2, 331–343.
+- [DY] M. Duflo, R. W. T. Yu, On compositions associated to Frobenius parabolic and seaweed subalgebras of $frak(s l)_n (k)$, _J. Lie Theory_ 25 (2015), no. 4, 1191–1213, arXiv:1409.7554.
+- [EJ] A. Elashvili, M. Jibladze, Combinatorics of biparabolic Lie subalgebras of the $A_n$ series, unpublished manuscript, cited as [EJ] in V. Delecroix, Asymptotics of lieanders with fixed composition sizes, arXiv:1812.03912.
+- [El] A. Elashvili, Asymptotic behaviour of Lieandric numbers (joint work with M. Jibladze), abstract, 30th International Colloquium on Group Theoretical Methods in Physics (Group30), Ghent, July 2014, Book of Abstracts, p. 44.
 - [FS] P. Flajolet, R. Sedgewick, _Analytic Combinatorics_, Cambridge University Press, 2009.
-- [Ji] M. Jibladze, talk slides, Jena 2023, #link("https://rmi.tsu.ge/~jib/talks/Jena2023/Jibladze.pdf")[rmi.tsu.ge/\~jib/talks/Jena2023].
-- [Jo] A. Joseph, On semi-invariants and index for biparabolics, _J. Algebra_ 305 (2006), doi:10.1016/j.jalgebra.2005.12.029.
-- [Pa] D. Panyushev, Inductive formulas for the index of seaweed Lie algebras, _Mosc. Math. J._ 1 (2001), 221–241.
-- [PS] M. Prunescu, L. Sauras-Altuzarra, arXiv:2407.12928.
-- [PY1] D. Panyushev, O. Yakimova, On seaweed subalgebras and meander graphs in type C, arXiv:1601.00305.
-- [PY2] D. Panyushev, O. Yakimova, On seaweed subalgebras and meander graphs in type D, arXiv:1702.07879.
-- [TY] P. Tauvel, R. W. T. Yu, Sur l'indice de certaines algèbres de Lie, _Ann. Inst. Fourier_ 54 (2004), doi:10.5802/aif.2066.
-- OEIS Foundation, The On-Line Encyclopedia of Integer Sequences, A230439, #link("https://oeis.org/A230439")[oeis.org/A230439].
+- [Ji] M. Jibladze, Questions in combinatorics arising from the index of certain series of Lie algebras (report on ongoing work with A. Elashvili and D. Zagier), slides, Oberseminar Algebra, Universität Jena, 13 June 2023, #link("https://rmi.tsu.ge/~jib/talks/Jena2023/Jibladze.pdf")[rmi.tsu.ge/\~jib/talks/Jena2023/Jibladze.pdf].
+- [Jo] A. Joseph, On semi-invariants and index for biparabolic (seaweed) algebras, I, _J. Algebra_ 305 (2006), no. 1, 487–515, doi:10.1016/j.jalgebra.2005.12.029.
+- [MO] M. Jibladze, "Special" meanders, MathOverflow question 146802, 3 November 2013, #link("https://mathoverflow.net/q/146802")[mathoverflow.net/q/146802].
+- [Pa] D. I. Panyushev, Inductive formulas for the index of seaweed Lie algebras, _Mosc. Math. J._ 1 (2001), no. 2, 221–241.
+- [PS] M. Prunescu, L. Sauras-Altuzarra, Computational considerations on the representation of number-theoretic functions by arithmetic terms, _J. Logic Comput._ 35 (2025), no. 3, exaf012, doi:10.1093/logcom/exaf012, arXiv:2407.12928.
+- [PY1] D. Panyushev, O. Yakimova, On seaweed subalgebras and meander graphs in type C, _Pacific J. Math._ 285 (2016), no. 2, 485–499, doi:10.2140/pjm.2016.285.485, arXiv:1601.00305.
+- [PY2] D. Panyushev, O. Yakimova, On seaweed subalgebras and meander graphs in type D, _J. Pure Appl. Algebra_ 222 (2018), no. 11, 3414–3431, doi:10.1016/j.jpaa.2017.12.015, arXiv:1702.07879.
+- [TY] P. Tauvel, R. W. T. Yu, Sur l'indice de certaines algèbres de Lie, _Ann. Inst. Fourier_ 54 (2004), no. 6, 1793–1810, doi:10.5802/aif.2066.
+- OEIS Foundation, The On-Line Encyclopedia of Integer Sequences, A230439 (contributed by M. Jibladze, 2013), #link("https://oeis.org/A230439")[oeis.org/A230439].
 
 #v(8pt)
 #small[OpenAI ChatGPT/Codex and Anthropic Claude assisted with the proof, formalization, code, computations and writing. Manuscript licensed CC BY 4.0. Source, Lean proof, code and data: #link("https://github.com/matan-omko/a230439")[github.com/matan-omko/a230439].]
