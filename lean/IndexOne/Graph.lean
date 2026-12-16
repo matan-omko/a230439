@@ -73,10 +73,10 @@ private theorem revAt_right (h : Joint u v) (r : Bool) (i : Nat)
   have := left_run_le r v i
   omega
 
-private def Invar (w : Word) (f : Nat → Bool) :=
+def Invar (w : Word) (f : Nat → Bool) :=
   ∀ r i, i ≤ w.length → f (revAt r w i) = f i
 
-private theorem invar_append (h : Joint u v) (f : Nat → Bool) :
+theorem invar_append (h : Joint u v) (f : Nat → Bool) :
     Invar (u ++ v) f ↔ Invar u f ∧ Invar v (fun i => f (u.length + i)) := by
   constructor
   · intro hf

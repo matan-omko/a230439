@@ -182,11 +182,11 @@ private theorem cover : ∀ (n : Nat) (p q : Bool) (k : Nat),
 end Tiles
 
 open Tiles in
-/-- Every collection of words with no joint and at most two odd blocks
+/-- Every collection of words with no joint and at most k odd blocks
 has exponential growth rate at most √3. Here n is the number of letters. -/
-theorem irred_bound (P : Word → Prop) (h : ∀ w, P w → Irred w ∧ Total w ≤ 2)
-    (n : ℕ) : count P n ≤ 3 ^ (n / 2 + 1) * (n + 1)^2 := by
-  obtain ⟨l, hl, hc⟩ := cover n true true 2
+theorem irred_bound_k (k : ℕ) (P : Word → Prop) (h : ∀ w, P w → Irred w ∧ Total w ≤ k)
+    (n : ℕ) : count P n ≤ 3 ^ (n / 2 + 1) * (n + 1)^k := by
+  obtain ⟨l, hl, hc⟩ := cover n true true k
   let f : {w : Word // w.length = n ∧ P w} → ↥l.toFinset :=
     fun w => ⟨w.1, List.mem_toFinset.mpr (hc w.1 ⟨w.2.1, h w.1 w.2.2⟩)⟩
   have hf : Function.Injective f := by
@@ -195,5 +195,9 @@ theorem irred_bound (P : Word → Prop) (h : ∀ w, P w → Irred w ∧ Total w 
   have hi := Nat.card_le_card_of_injective f hf
   rw [Nat.card_eq_fintype_card (α := ↥l.toFinset), Fintype.card_coe] at hi
   exact hi.trans (l.toFinset_card_le.trans hl)
+
+theorem irred_bound (P : Word → Prop) (h : ∀ w, P w → Irred w ∧ Total w ≤ 2)
+    (n : ℕ) : count P n ≤ 3 ^ (n / 2 + 1) * (n + 1)^2 :=
+  irred_bound_k 2 P h n
 
 end Seaweed

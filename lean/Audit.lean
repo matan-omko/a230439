@@ -13,3 +13,13 @@ import IndexOne
 
 #check Seaweed.dominant_pole
 #print axioms Seaweed.dominant_pole
+
+#check Seaweed.TypeC.main_result
+#print axioms Seaweed.TypeC.main_result
+#print axioms Seaweed.TypeC.dominant_pole
+#check Seaweed.TypeB.main_result
+#print axioms Seaweed.TypeB.main_result
+#print axioms Seaweed.TypeB.dominant_pole
+#check Seaweed.TypeD.main_result
+#print axioms Seaweed.TypeD.main_result
+#print axioms Seaweed.TypeD.dominant_pole

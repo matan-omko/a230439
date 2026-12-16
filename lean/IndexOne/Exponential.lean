@@ -366,6 +366,66 @@ private theorem weighted_eq {f g a b : ℕ → ℝ} (ρ : ℝ)
   unfold weighted
   rw [h, map_add, map_mul]
 
+/-- If V = E + M V and F = G + 2 L V, and M has unit mass at ρ,
+then the coefficients of F multiplied by ρ^n approach a positive constant
+at an exponential rate. The denominator in c is the total tail probability
+of the normalized law, equivalently its first moment. -/
+theorem exponential_boundary (G E M V F L : ℕ → ℝ) (ρ R : ℝ)
+    (hV : ∀ n, V n = E n + ∑ i ∈ Finset.range (n+1), M i * V (n-i))
+    (hF : ∀ n, F n = G n + 2 * ∑ i ∈ Finset.range (n+1), L i * V (n-i))
+    (hG : Summable (fun n => G n * R^n))
+    (hE : Summable (fun n => E n * R^n))
+    (hL : Summable (fun n => L n * R^n))
+    (hM : Summable (fun n => M n * R^n))
+    (hρ : 0 < ρ) (hR : ρ < R)
+    (hsum : HasSum (fun n => M n * ρ^n) 1)
+    (hpos : 0 < ∑' n, E n * ρ^n)
+    (hposL : 0 < ∑' n, L n * ρ^n)
+    (hM1 : 0 < M 1) (hM0 : M 0 = 0) (hMn : ∀ n, 0 ≤ M n) :
+    ∃ c θ : ℝ, c = 2 * (∑' n, L n * ρ^n) * (∑' n, E n * ρ^n) / (∑' k, (1 - ∑ i ∈ Finset.range (k+1), M i * ρ^i)) ∧ 0 < c ∧ 0 < θ ∧ θ < 1 ∧ ∃ C : ℝ, ∀ n : ℕ, |F n * ρ^n - c| ≤ C * θ^n := by
+  have hV' : (1 - weighted M ρ) * weighted V ρ = weighted E ρ := by
+    rw [sub_mul, one_mul, sub_eq_iff_eq_add]
+    exact weighted_eq ρ hV
+  have hF' : weighted F ρ = weighted G ρ +
+      (weighted L ρ * weighted V ρ + weighted L ρ * weighted V ρ) := by
+    have h : PowerSeries.mk F = PowerSeries.mk G + (PowerSeries.mk L * PowerSeries.mk V +
+        PowerSeries.mk L * PowerSeries.mk V) := by
+      ext n
+      simp only [map_add, prod_cf, coeff_mk]
+      simpa only [two_mul] using hF n
+    unfold weighted
+    rw [h, map_add, map_add, map_mul]
+  let A := (1 - weighted M ρ) * weighted G ρ +
+      (weighted L ρ * weighted E ρ + weighted L ρ * weighted E ρ)
+  have heq : (1 - weighted M ρ) * weighted F ρ = A := by
+    unfold A
+    rw [hF', mul_add, mul_add, mul_left_comm _ (weighted L ρ), hV']
+  have hg := weighted_fast hρ hR hG
+  have hl := weighted_fast hρ hR hL
+  have he := weighted_fast hρ hR hE
+  have hm := weighted_fast hρ hR hM
+  have ha : Fast A := ((fast_one.sub hm).mul hg).add ((hl.mul he).add (hl.mul he))
+  have hmm : mass (weighted M ρ) = 1 := by
+    simpa only [mass, weighted_cf] using hsum.tsum_eq
+  have ham : mass A = 2 * (∑' n, L n * ρ^n) * (∑' n, E n * ρ^n) := by
+    unfold A
+    rw [mass_add ((fast_one.sub hm).mul hg) ((hl.mul he).add (hl.mul he)),
+      mass_add (hl.mul he) (hl.mul he), mass_mul (fast_one.sub hm) hg,
+      mass_sub fast_one hm, mass_one, hmm, mass_mul hl he]
+    simp only [mass, weighted_cf]
+    ring
+  have ham' : 0 < mass A := by rw [ham]; positivity
+  have hp0 : cf 0 (weighted M ρ) = 0 := by rw [weighted_cf, hM0, zero_mul]
+  have hp1 : 0 < cf 1 (weighted M ρ) := by rw [weighted_cf]; positivity
+  have hpn : ∀ n, 0 ≤ cf n (weighted M ρ) := fun n => by
+    rw [weighted_cf]
+    exact mul_nonneg (hMn n) (pow_nonneg hρ.le _)
+  obtain ⟨c, θ, hc, hc', hθ, hθ', B, hb⟩ := normalized hm hmm hp0 hp1 hpn ha ham' heq
+  refine ⟨c, θ, ?_, hc', hθ, hθ', B, ?_⟩
+  · rw [hc, ham]
+    simp only [mass, tail_cf, weighted_cf]
+  · simpa only [weighted_cf] using hb
+
 /-- If V = E + M V and F = G + 2 E V, and M has unit mass at ρ,
 then the coefficients of F multiplied by ρ^n approach a positive constant
 at an exponential rate. The denominator in c is the total tail probability
@@ -381,46 +441,7 @@ theorem exponential (G E M V F : ℕ → ℝ) (ρ R : ℝ)
     (hpos : 0 < ∑' n, E n * ρ^n)
     (hM1 : 0 < M 1) (hM0 : M 0 = 0) (hMn : ∀ n, 0 ≤ M n) :
     ∃ c θ : ℝ, c = 2 * (∑' n, E n * ρ^n)^2 / (∑' k, (1 - ∑ i ∈ Finset.range (k+1), M i * ρ^i)) ∧ 0 < c ∧ 0 < θ ∧ θ < 1 ∧ ∃ C : ℝ, ∀ n : ℕ, |F n * ρ^n - c| ≤ C * θ^n := by
-  have hV' : (1 - weighted M ρ) * weighted V ρ = weighted E ρ := by
-    rw [sub_mul, one_mul, sub_eq_iff_eq_add]
-    exact weighted_eq ρ hV
-  have hF' : weighted F ρ = weighted G ρ +
-      (weighted E ρ * weighted V ρ + weighted E ρ * weighted V ρ) := by
-    have h : PowerSeries.mk F = PowerSeries.mk G + (PowerSeries.mk E * PowerSeries.mk V +
-        PowerSeries.mk E * PowerSeries.mk V) := by
-      ext n
-      simp only [map_add, prod_cf, coeff_mk]
-      simpa only [two_mul] using hF n
-    unfold weighted
-    rw [h, map_add, map_add, map_mul]
-  let A := (1 - weighted M ρ) * weighted G ρ +
-      (weighted E ρ * weighted E ρ + weighted E ρ * weighted E ρ)
-  have heq : (1 - weighted M ρ) * weighted F ρ = A := by
-    unfold A
-    rw [hF', mul_add, mul_add, mul_left_comm _ (weighted E ρ), hV']
-  have hg := weighted_fast hρ hR hG
-  have he := weighted_fast hρ hR hE
-  have hm := weighted_fast hρ hR hM
-  have ha : Fast A := ((fast_one.sub hm).mul hg).add ((he.mul he).add (he.mul he))
-  have hmm : mass (weighted M ρ) = 1 := by
-    simpa only [mass, weighted_cf] using hsum.tsum_eq
-  have ham : mass A = 2 * (∑' n, E n * ρ^n)^2 := by
-    unfold A
-    rw [mass_add ((fast_one.sub hm).mul hg) ((he.mul he).add (he.mul he)),
-      mass_add (he.mul he) (he.mul he), mass_mul (fast_one.sub hm) hg,
-      mass_sub fast_one hm, mass_one, hmm, mass_mul he he]
-    simp only [mass, weighted_cf]
-    ring
-  have ham' : 0 < mass A := by rw [ham]; positivity
-  have hp0 : cf 0 (weighted M ρ) = 0 := by rw [weighted_cf, hM0, zero_mul]
-  have hp1 : 0 < cf 1 (weighted M ρ) := by rw [weighted_cf]; positivity
-  have hpn : ∀ n, 0 ≤ cf n (weighted M ρ) := fun n => by
-    rw [weighted_cf]
-    exact mul_nonneg (hMn n) (pow_nonneg hρ.le _)
-  obtain ⟨c, θ, hc, hc', hθ, hθ', B, hb⟩ := normalized hm hmm hp0 hp1 hpn ha ham' heq
-  refine ⟨c, θ, ?_, hc', hθ, hθ', B, ?_⟩
-  · rw [hc, ham]
-    simp only [mass, tail_cf, weighted_cf]
-  · simpa only [weighted_cf] using hb
+  simpa only [pow_two, mul_assoc] using
+    exponential_boundary G E M V F E ρ R hV hF hG hE hE hM hρ hR hsum hpos hpos hM1 hM0 hMn
 
 end Renewal

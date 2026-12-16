@@ -17,7 +17,7 @@ namespace Seaweed
 open Filter
 open scoped Topology
 
-private theorem analytic_remainder (a : ℕ → ℝ) {ρ c θ B : ℝ}
+theorem analytic_remainder (a : ℕ → ℝ) {ρ c θ B : ℝ}
     (hρ : 0 < ρ) (ht : 0 < θ) (ht' : θ < 1)
     (hb : ∀ n, |a n * ρ^n - c| ≤ B * θ^n) :
     ∃ R : ℝ, ρ < R ∧ ∃ H : ℂ → ℂ, AnalyticOnNhd ℂ H {z | ‖z‖ < R} ∧
@@ -63,7 +63,7 @@ private theorem analytic_remainder (a : ℕ → ℝ) {ρ c θ B : ℝ}
     mul_assoc, ← mul_pow, mul_div_cancel₀ _ (Complex.ofReal_ne_zero.mpr hρ.ne')]
 
 /-- The principal part has residue -ρc, and no other pole. -/
-private theorem pole_order {H : ℂ → ℂ} {ρ c : ℂ} (hr : ρ ≠ 0) (hc : c ≠ 0)
+theorem pole_order {H : ℂ → ℂ} {ρ c : ℂ} (hr : ρ ≠ 0) (hc : c ≠ 0)
     (hh : AnalyticAt ℂ H ρ) :
     ∃ hm : MeromorphicAt (fun z => H z + c / (1 - z / ρ)) ρ,
       hm.order = ((-1 : ℤ) : WithTop ℤ) := by

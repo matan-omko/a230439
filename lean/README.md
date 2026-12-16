@@ -47,6 +47,7 @@ The Lean formula for the prefactor uses $\sum_k kM_k\rho^k=\rho M'(\rho)$. The s
 | [Exponential.lean](IndexOne/Exponential.lean) | A general renewal theorem proved by a contraction of power series coefficients |
 | [Asymptotics.lean](IndexOne/Asymptotics.lean) | `Seaweed.main_result`, including the exponential estimate, the ratio limit and the root limit |
 | [Pole.lean](IndexOne/Pole.lean) | `Seaweed.dominant_pole`, a continuation to a larger disk with exactly one singularity, of order −1 |
+| [TypeC.lean](IndexOne/TypeC.lean), [TypeB.lean](IndexOne/TypeB.lean), [Marked.lean](IndexOne/Marked.lean), [TypeD.lean](IndexOne/TypeD.lean) | Types B, C, D (**never compiled**); see [bcd/README.md](../bcd/README.md) |
 
 The internal sequence `Seaweed.F k` counts gap words of length $k$. In the notation of the question this is $F(k+1)$. The final theorem uses `Seaweed.indexOnePairs n` at the original index $n$. Only positive sizes are relevant.
 

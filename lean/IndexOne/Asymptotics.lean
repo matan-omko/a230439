@@ -37,7 +37,7 @@ theorem growth_lower {ρ : ℝ} (hs : IsRoot ρ) : (87:ℝ)/50 < ρ⁻¹ := by
   rw [← one_div, lt_div_iff₀ hs.1]
   linarith [root_bound hs]
 
-private theorem E_at_root {ρ : ℝ} (hs : IsRoot ρ) :
+theorem E_at_root {ρ : ℝ} (hs : IsRoot ρ) :
     0 < ∑' n, (E n : ℝ) * ρ^n := by
   have h₀ := hs.1
   have he : Summable (fun n => (E n : ℝ) * ρ^n) :=

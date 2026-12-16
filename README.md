@@ -18,6 +18,7 @@ so $F(n)\sim c\lambda^n$, and $\rho$ is the only singularity on $|z|=\rho$. Lean
 | [`lean/`](https://github.com/matan-omko/a230439/tree/main/lean) | Lean 4 formalization (`Seaweed.main_result`, `Seaweed.dominant_pole`) and the numerics cited on page 5 |
 | [`code/`](https://github.com/matan-omko/a230439/tree/main/code) | Exact computation of $F(1..N)$: modular solver + CRT driver |
 | [`data/values.csv`](https://github.com/matan-omko/a230439/blob/main/data/values.csv) | $F(n)$ for $n\le200$ |
+| [`bcd/`](bcd/README.md) | Types B, C, D: model, proofs, values to rank 80; Lean modules `IndexOne/Type{B,C,D}.lean` (not yet compiled) |
 
 ## Build and run
 
